@@ -60,6 +60,21 @@ pub fn set(root: &mut Value, path: &[Part], value: Option<Value>) {
     }
 }
 
+pub fn select(root: &mut Value, path: &[Part], value: Option<Value>) {
+    if schema_key(path) == "compositor.gesture.bind.*.direction" {
+        let action = child(&path[..path.len() - 1], Part::Key("action".into()));
+        if get(root, &action).and_then(Value::as_str) != Some("none") {
+            let name = if value.as_ref().and_then(Value::as_str) == Some("vertical") {
+                "overview"
+            } else {
+                "workspace"
+            };
+            set(root, &action, Some(Value::String(name.into())));
+        }
+    }
+    set(root, path, value);
+}
+
 fn schema_key(path: &[Part]) -> String {
     path.iter()
         .map(|part| match part {
@@ -94,6 +109,8 @@ pub fn title(text: &str) -> String {
 pub enum Op {
     Pick(crate::apps::List, Option<Path>),
     Toggle(Path),
+    AddBarItem(String, Vec<Value>),
+    BarSection(Value),
     Choose(Path, Vec<Option<Value>>),
     Edit(Path, Value, bool),
     Add(Path, Value),
@@ -128,6 +145,34 @@ impl Edit {
             _ => return Err("Unsupported field type.".into()),
         }))
     }
+}
+
+pub const BAR_GROUPS: [&str; 3] = ["shell.bar.left", "shell.bar.center", "shell.bar.right"];
+const INDICATORS: &str = "shell.bar.system.items";
+
+fn bar_items<'a>(draft: &'a Value, key: &str) -> crate::config::Result<&'a Vec<Value>> {
+    get(draft, &path(key))
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("Missing {key} list").into())
+}
+
+pub fn place_bar_item(draft: &mut Value, group: &str, value: &Value) -> crate::config::Result<()> {
+    if bar_items(draft, group)?.contains(value) {
+        return Ok(());
+    }
+    if BAR_GROUPS.contains(&group) {
+        for key in BAR_GROUPS {
+            if let Some(index) = bar_items(draft, key)?.iter().position(|item| item == value) {
+                set(draft, &child(&path(key), Part::Index(index)), None);
+                break;
+            }
+        }
+    }
+    get_mut(draft, &path(group))
+        .and_then(Value::as_array_mut)
+        .ok_or("Missing bar section")?
+        .push(value.clone());
+    Ok(())
 }
 
 pub struct Form<'a> {
@@ -180,7 +225,20 @@ impl Form<'_> {
         {
             Some(workspace_options())
         } else {
-            choices(&key, optional.as_ref())
+            let mut options = choices(&key, optional.as_ref());
+            if key == "compositor.gesture.bind.*.action" {
+                let vertical = get(self.draft, &path[..path.len() - 1])
+                    .and_then(|v| v.get("direction"))
+                    .and_then(Value::as_str)
+                    == Some("vertical");
+                let invalid = if vertical { "workspace" } else { "overview" };
+                if let Some(items) = &mut options {
+                    items.retain(|(_, value)| {
+                        value.as_ref().and_then(Value::as_str) != Some(invalid)
+                    });
+                }
+            }
+            options
         };
         if let Some(options) = options {
             let selected = options
@@ -327,6 +385,138 @@ impl Form<'_> {
         Ok(result)
     }
 
+    fn bar_list(
+        &mut self,
+        group: &[Part],
+        key: &str,
+        name: &str,
+        items: &[Value],
+    ) -> crate::config::Result<Element> {
+        use knave_config::bar::{BarModule as M, BarSystemItem as I};
+        let indicators = key == INDICATORS;
+        let choices = if indicators {
+            [
+                I::Network,
+                I::Volume,
+                I::Battery,
+                I::Bluetooth,
+                I::Microphone,
+                I::Brightness,
+            ]
+            .map(I::as_str)
+            .to_vec()
+        } else {
+            [
+                M::Launcher,
+                M::Workspaces,
+                M::WindowTitle,
+                M::Clock,
+                M::Tray,
+                M::Notifications,
+                M::System,
+                M::Battery,
+                M::Bluetooth,
+                M::Microphone,
+                M::Brightness,
+                M::Power,
+            ]
+            .map(M::as_str)
+            .to_vec()
+        };
+        let mut available: Vec<_> = choices
+            .into_iter()
+            .map(|v| Value::String(v.into()))
+            .collect();
+        let groups = if indicators {
+            &[INDICATORS][..]
+        } else {
+            &BAR_GROUPS[..]
+        };
+        for section in groups {
+            let used = bar_items(self.draft, section)?;
+            available.retain(|item| !used.contains(item));
+        }
+        let mut header = vec![Element::heading(
+            id(group, "heading"),
+            name,
+            HeadingLevel::H2,
+        )];
+        if !available.is_empty() {
+            let menu = available
+                .iter()
+                .enumerate()
+                .map(|(i, v)| MenuItem::option(i as u64, title(v.as_str().unwrap_or_default())))
+                .collect();
+            let add = self.register(id(group, "add"), Op::AddBarItem(key.into(), available));
+            header.push(Element::new(
+                add,
+                Widget::Dropdown {
+                    label: if indicators {
+                        "Add indicator…"
+                    } else {
+                        "Add module…"
+                    }
+                    .into(),
+                    items: menu,
+                    selected: None,
+                },
+            ));
+        }
+        let mut rows = vec![
+            Element::new(id(group, "header"), Widget::Panel)
+                .class("settings-row")
+                .layout(Layout {
+                    flow: Flow::Row,
+                    align: Align::Center,
+                    ..Default::default()
+                })
+                .children(header),
+        ];
+        for (index, value) in items.iter().enumerate() {
+            let item = child(group, Part::Index(index));
+            let mut controls = vec![Element::new(
+                id(&item, "label"),
+                Widget::Text(title(value.as_str().ok_or("Invalid bar item")?)),
+            )];
+            if !indicators {
+                let section = self.register(id(&item, "section"), Op::BarSection(value.clone()));
+                controls.push(Element::new(
+                    section,
+                    Widget::Dropdown {
+                        label: name.into(),
+                        items: ["Left", "Center", "Right"]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, label)| MenuItem::option(i as u64, *label))
+                            .collect(),
+                        selected: BAR_GROUPS.iter().position(|g| *g == key).map(|i| i as u64),
+                    },
+                ));
+            }
+            controls.extend(list_buttons(
+                self.actions,
+                group,
+                index,
+                items.len(),
+                true,
+                "Remove",
+            ));
+            rows.push(
+                Element::new(id(&item, "actions"), Widget::Panel)
+                    .class("app-row")
+                    .layout(Layout {
+                        flow: Flow::Row,
+                        align: Align::Center,
+                        ..Default::default()
+                    })
+                    .children(controls),
+            );
+        }
+        Ok(Element::new(id(group, "list"), Widget::Panel)
+            .class("settings-group")
+            .children(rows))
+    }
+
     fn list(
         &mut self,
         path: &[Part],
@@ -343,7 +533,9 @@ impl Form<'_> {
             "compositor.bind.*.args" => "Add argument",
             _ => "Add",
         };
-        let add = self.register(id(path, "add"), Op::Add(path.to_vec(), list_item(&key)?));
+        if BAR_GROUPS.contains(&key.as_str()) || key == INDICATORS {
+            return self.bar_list(path, &key, name, items);
+        }
         let mut children = vec![Element::heading(
             id(path, "heading"),
             name,
@@ -359,11 +551,15 @@ impl Form<'_> {
                 ButtonVariant::Primary,
             ));
         }
-        add_buttons.push(crate::footer_button(
-            add,
-            add_label,
-            ButtonVariant::Secondary,
-        ));
+        {
+            let value = list_item(&key)?;
+            let add = self.register(id(path, "add"), Op::Add(path.to_vec(), value));
+            add_buttons.push(crate::footer_button(
+                add,
+                add_label,
+                ButtonVariant::Secondary,
+            ));
+        }
         children.push(
             Element::new(id(path, "add-buttons"), Widget::Panel)
                 .class("window-tabs")
@@ -471,12 +667,8 @@ pub fn list_buttons(
     let item = child(path, Part::Index(index));
     let mut buttons = Vec::new();
     for (role, target, label) in [
-        ("up", index.checked_sub(1), "Move up"),
-        (
-            "down",
-            (index + 1 < count).then_some(index + 1),
-            "Move down",
-        ),
+        ("up", index.checked_sub(1), "Up"),
+        ("down", (index + 1 < count).then_some(index + 1), "Down"),
     ] {
         if ordered && count > 1 {
             let button = id(&item, role);
@@ -515,6 +707,23 @@ pub fn row(path: &[Part], label: &str, control: Element) -> Element {
 fn label(path: &[Part]) -> String {
     let key = schema_key(path);
     match key.as_str() {
+        "compositor.idle_lock_seconds" => "Lock after inactivity (0–86400 s)".into(),
+        "compositor.locked_power_off_seconds" => {
+            "Turn displays off while locked (0–86400 s)".into()
+        }
+        "compositor.keyboard.repeat_rate" => "Repeat rate (0–200 keys/s, 0 disables)".into(),
+        "compositor.keyboard.repeat_delay_ms" => "Repeat delay (0–5000 ms)".into(),
+        "shell.bar.clock.format" => "Clock format".into(),
+        "shell.bar.workspaces.show" => "Show workspaces".into(),
+        "portal.enabled" => "Enable desktop portal at login".into(),
+        "portal.color_scheme" => "App color scheme in System mode".into(),
+        "portal.accent_color" => "App accent (R, G, B from 0 to 1)".into(),
+        "portal.high_contrast" => "Request high contrast in apps".into(),
+        "shell.bar.outputs" => "Show on displays".into(),
+        "shell.bar.autohide" => "Automatically hide the bar".into(),
+        "shell.bar.height" => "Height (24–64 px)".into(),
+        "shell.bar.tray.max_visible" => "Visible tray icons (0–32)".into(),
+        "shell.bar.system.items" => "System indicators".into(),
         "appearance.theme.theme" => "Custom theme name".into(),
         "compositor.scale" => "Output scale (1–4)".into(),
         "compositor.modkey" => "Primary modifier (MOD)".into(),
@@ -611,6 +820,25 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
         "appearance.theme.mode" => &["system", "dark", "light"],
         "appearance.theme.contrast" => &["standard", "high"],
         "appearance.theme.chroma" => &["full-color", "monochrome"],
+        "shell.bar.position" => &["top", "bottom"],
+        "shell.bar.outputs" => &["all", "primary"],
+        "shell.bar.clock.format" => &[
+            "auto",
+            "short_24",
+            "short_12",
+            "date_time_24",
+            "date_time_12",
+        ],
+        "shell.bar.workspaces.show" => &["all", "occupied", "active_only"],
+        "portal.color_scheme" => {
+            return Some(
+                ["No preference", "Dark", "Light"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| (name.into(), Some(Value::Integer(i as i64))))
+                    .collect(),
+            );
+        }
         "shell.wallpaper.fit" => &["cover", "contain", "stretch"],
         "compositor.focus_cycle_order" => {
             return Some(vec![
@@ -637,6 +865,7 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
             "focus-right",
             "focus-up",
             "last-workspace",
+            "lock",
             "maximize",
             "minimize",
             "move-down",
@@ -659,8 +888,8 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
             "unmaximize",
             "workspace",
         ],
-        "compositor.gesture.bind.*.direction" => &["horizontal"],
-        "compositor.gesture.bind.*.action" => &["workspace", "none"],
+        "compositor.gesture.bind.*.direction" => &["horizontal", "vertical"],
+        "compositor.gesture.bind.*.action" => &["workspace", "overview", "none"],
         "compositor.window_rules.application.*.placement"
         | "compositor.window_rules.rule.*.set.placement" => &["tiled", "floating"],
         "compositor.window_rules.apply" => &["on_open"],
@@ -678,11 +907,18 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
     if optional.is_some() {
         items.push(("Inherit".into(), None));
     }
-    items.extend(
-        values
-            .iter()
-            .map(|value| (title(value), Some(Value::String((*value).into())))),
-    );
+    items.extend(values.iter().map(|value| {
+        (
+            match *value {
+                "short_24" => "Time (24-hour)".into(),
+                "short_12" => "Time (12-hour)".into(),
+                "date_time_24" => "Date and time (24-hour)".into(),
+                "date_time_12" => "Date and time (12-hour)".into(),
+                _ => title(value),
+            },
+            Some(Value::String((*value).into())),
+        )
+    }));
     Some(items)
 }
 
