@@ -30,3 +30,11 @@ when saved. **Use theme default** clears the custom wallpaper.
 In **Startup & dock**, choose installed apps to open at login or pin in
 Overview. **Window rules** lets you choose an app or match a window by title
 or app ID.
+
+In **Status bar**, use **General** for placement, height, autohide and clock
+format. In **Layout**, choose a module’s section to move it, or use **Up** and
+**Down** to reorder it. **Indicators** controls the items inside **System**.
+
+**Keyboard** edits XKB layouts and repeat timing. **Gestures** pairs horizontal
+swipes with workspace switching and vertical swipes with Overview. In **Screen
+lock**, set either timeout to zero to disable that timer.

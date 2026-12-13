@@ -31,6 +31,7 @@ const REFRESH_DEVICES: u64 = 12;
 const SESSION_OPTIONS: u64 = 17;
 const NAV: u64 = 100;
 const WINDOW_TAB: u64 = 150;
+const BAR_TAB: u64 = 170;
 const RULE_TAB: u64 = 160;
 const BROWSER_ENTRY: u64 = 10_000;
 
@@ -68,6 +69,11 @@ const PAGES: &[Page] = &[
         hint: "",
     },
     Page {
+        title: "Status bar",
+        fields: &[],
+        hint: "",
+    },
+    Page {
         title: "Windows",
         fields: &[],
         hint: "",
@@ -88,6 +94,17 @@ const PAGES: &[Page] = &[
         hint: "Device names support * and ?. Later matching overrides take precedence.",
     },
     Page {
+        title: "Keyboard",
+        fields: &[
+            "compositor.keyboard.layout",
+            "compositor.keyboard.variant",
+            "compositor.keyboard.options",
+            "compositor.keyboard.repeat_delay_ms",
+            "compositor.keyboard.repeat_rate",
+        ],
+        hint: "Enter up to four XKB layouts separated by commas (e.g. us,de). Blank text uses system defaults.",
+    },
+    Page {
         title: "Shortcuts",
         fields: &["compositor.modkey", "compositor.bind"],
         hint: "Custom bindings replace defaults with the same keys. MOD follows the primary modifier.",
@@ -95,7 +112,7 @@ const PAGES: &[Page] = &[
     Page {
         title: "Gestures",
         fields: &["compositor.gesture.bind"],
-        hint: "By default, a three-finger horizontal swipe switches workspaces. Choose None to pass a gesture to apps.",
+        hint: "Three-finger swipes switch workspaces horizontally and open or close Overview vertically.",
     },
     Page {
         title: "Notifications",
@@ -103,9 +120,22 @@ const PAGES: &[Page] = &[
         hint: "",
     },
     Page {
+        title: "Screen lock",
+        fields: &[
+            "compositor.idle_lock_seconds",
+            "compositor.locked_power_off_seconds",
+        ],
+        hint: "Use 0 to disable either timer. Ctrl+Alt+L locks the screen by default.",
+    },
+    Page {
         title: "Accessibility",
-        fields: &["portal.reduced_motion"],
-        hint: "Ask apps that support this preference to use less motion.",
+        fields: &[
+            "portal.reduced_motion",
+            "portal.high_contrast",
+            "portal.color_scheme",
+            "portal.accent_color",
+        ],
+        hint: "These preferences apply to supported apps. Reduced motion also affects workspace transitions.",
     },
     Page {
         title: "Quick settings",
@@ -117,6 +147,26 @@ const PAGES: &[Page] = &[
         fields: &[],
         hint: "",
     },
+];
+
+const BAR_TABS: &[(&str, &[&str])] = &[
+    (
+        "General",
+        &[
+            "shell.bar.position",
+            "shell.bar.outputs",
+            "shell.bar.height",
+            "shell.bar.autohide",
+            "shell.bar.clock.format",
+            "shell.bar.workspaces.show",
+            "shell.bar.tray.max_visible",
+        ],
+    ),
+    (
+        "Layout",
+        &["shell.bar.left", "shell.bar.center", "shell.bar.right"],
+    ),
+    ("Indicators", &["shell.bar.system.items"]),
 ];
 
 const RULE_TABS: &[(&str, &[&str])] = &[
@@ -189,6 +239,7 @@ struct Settings {
     catalog: knave_apps::Catalog,
     picker: Option<apps::Picker>,
     window_tab: usize,
+    bar_tab: usize,
     rule_tab: usize,
     session_options: bool,
 }
@@ -215,6 +266,7 @@ impl Settings {
             catalog: knave_apps::Catalog::load().unwrap_or_default(),
             picker: None,
             window_tab: 0,
+            bar_tab: 0,
             rule_tab: 0,
             session_options: false,
         };
@@ -467,10 +519,10 @@ impl Settings {
             if !page.hint.is_empty() {
                 content.push(text(30, page.hint));
             }
-            if self.page == 1 {
+            if page.title == "Display" {
                 content.extend(self.wallpaper()?);
             }
-            if self.page == 5 {
+            if page.title == "Input & devices" {
                 if let Some(names) = &self.devices {
                     content.push(text(31, names));
                 }
@@ -481,6 +533,15 @@ impl Settings {
                 ));
             }
             let mut fields = page.fields;
+            if page.title == "Status bar" {
+                fields = BAR_TABS[self.bar_tab].1;
+                content.push(tabs(83, BAR_TAB, BAR_TABS.len(), BAR_TABS, self.bar_tab));
+                content.push(text(32,match self.bar_tab {
+                    1=>"Choose a section to move a module. Up and Down change its order within that section.",
+                    2=>"These items appear together in the System module. Add System under Layout to show them.",
+                    _=>"Autohide reveals the bar when the pointer reaches the selected edge.",
+                }));
+            }
             if page.title == "Windows" {
                 fields = WINDOW_TABS[self.window_tab].1;
                 content.push(tabs(81, WINDOW_TAB, 3, WINDOW_TABS, self.window_tab));
@@ -512,6 +573,7 @@ impl Settings {
                     fields = &[
                         "shell.start_bar",
                         "shell.start_overview_service",
+                        "portal.enabled",
                         "session.restart_on_failure",
                         "session.backend",
                         "compositor.environment_file",
@@ -526,7 +588,7 @@ impl Settings {
                 actions: &mut self.actions,
             };
             content.extend(form.fields(fields)?);
-            if self.page == 8 {
+            if page.title == "Notifications" {
                 content.push(text(37, "Add a policy by application ID"));
                 content.push(
                     Element::new(38, Widget::Panel)
@@ -548,6 +610,7 @@ impl Settings {
                 page.title,
                 content,
                 match page.title {
+                    "Status bar" => 330 + self.bar_tab as u64,
                     "Windows" => 300 + self.window_tab as u64,
                     "Window rules" => 320 + self.rule_tab as u64,
                     _ => 200 + self.page as u64,
@@ -567,10 +630,10 @@ impl Settings {
             .iter()
             .enumerate()
             .flat_map(|(index, page)| {
-                let group = match index {
-                    0 => Some("Desktop"),
-                    5 => Some("Input"),
-                    8 => Some("System"),
+                let group = match page.title {
+                    "Appearance" => Some("Desktop"),
+                    "Input & devices" => Some("Input"),
+                    "Notifications" => Some("System"),
                     _ => None,
                 };
                 let mut element = Element::new(
@@ -708,9 +771,19 @@ impl Settings {
             (Action::Toggled(_, checked), Op::Toggle(path)) => {
                 set(&mut self.draft, &path, Some(Value::Boolean(checked)))
             }
+            (Action::Selected(_, index), Op::AddBarItem(group, values)) => {
+                if let Some(value) = values.get(index as usize) {
+                    forms::place_bar_item(&mut self.draft, &group, value)?;
+                }
+            }
+            (Action::Selected(_, index), Op::BarSection(value)) => {
+                if let Some(group) = forms::BAR_GROUPS.get(index as usize) {
+                    forms::place_bar_item(&mut self.draft, group, &value)?;
+                }
+            }
             (Action::Selected(_, index), Op::Choose(path, options)) => {
                 if let Some(value) = options.get(index as usize) {
-                    set(&mut self.draft, &path, value.clone());
+                    forms::select(&mut self.draft, &path, value.clone());
                     self.preview = None;
                 }
             }
@@ -845,6 +918,9 @@ impl Settings {
             SESSION_OPTIONS => self.session_options = !self.session_options,
             number if (WINDOW_TAB..WINDOW_TAB + WINDOW_TABS.len() as u64).contains(&number) => {
                 self.window_tab = (number - WINDOW_TAB) as usize;
+            }
+            number if (BAR_TAB..BAR_TAB + BAR_TABS.len() as u64).contains(&number) => {
+                self.bar_tab = (number - BAR_TAB) as usize;
             }
             number if (RULE_TAB..RULE_TAB + RULE_TABS.len() as u64).contains(&number) => {
                 self.rule_tab = (number - RULE_TAB) as usize;
@@ -1053,4 +1129,67 @@ fn main() -> AppResult {
         Settings::new(file.clone())?,
         Arc::new(DesktopTheme(file)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_editor_moves_modules_without_duplicates_and_keeps_indicators_separate() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[shell.bar]\nfuture = 'keep'\n")?;
+        let mut app = Settings::new(file.clone())?;
+        app.page = PAGES.iter().position(|p| p.title == "Status bar").unwrap();
+        app.bar_tab = 1;
+        app.render()?;
+        let mut launcher = path("shell.bar.left");
+        launcher.push(forms::Part::Index(0));
+        let section = ElementId(forms::id(&launcher, "section"));
+        app.action(Action::Selected(section, 2))?;
+        let add = ElementId(forms::id(&path("shell.bar.left"), "add"));
+        let Some(Op::AddBarItem(_, options)) = app.actions.get(&add) else {
+            panic!("expected unused modules")
+        };
+        assert!(!options.iter().any(|v| v.as_str() == Some("launcher")));
+        let battery = options
+            .iter()
+            .position(|v| v.as_str() == Some("battery"))
+            .unwrap();
+        app.action(Action::Selected(add, battery as _))?;
+        app.bar_tab = 2;
+        app.render()?;
+        let add = ElementId(forms::id(&path("shell.bar.system.items"), "add"));
+        let Some(Op::AddBarItem(_, options)) = app.actions.get(&add) else {
+            panic!("expected unused indicators")
+        };
+        assert!(!options.iter().any(|v| v.as_str() == Some("volume")));
+        let battery = options
+            .iter()
+            .position(|v| v.as_str() == Some("battery"))
+            .unwrap();
+        app.action(Action::Selected(add, battery as _))?;
+        config::save(&file, &app.baseline, &app.draft)?;
+        let saved = config::load(&file)?;
+        let bar = &saved["shell"]["bar"];
+        assert_eq!(bar["future"].as_str(), Some("keep"));
+        assert_eq!(bar["left"][2].as_str(), Some("battery"));
+        assert_eq!(bar["right"][3].as_str(), Some("launcher"));
+        assert_eq!(bar["system"]["items"][2].as_str(), Some("battery"));
+        Ok(())
+    }
+
+    #[test]
+    fn all_pages_render_with_current_defaults() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        assert!(app.loaded);
+        app.session_options = true;
+        for index in 0..PAGES.len() {
+            app.page = index;
+            app.render()?;
+        }
+        Ok(())
+    }
 }

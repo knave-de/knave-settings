@@ -64,6 +64,32 @@ fn read(path: &Path) -> io::Result<String> {
 }
 
 pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
+    // Match knave-config's private writer lock across atomic file replacements.
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => path.to_owned(),
+        Err(e) => return Err(e.into()),
+    };
+    let path = target.as_path();
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let directory = fs::File::open(parent)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    loop {
+        match directory.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err("Another app is saving settings. Try again.".into());
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
     let source = read(path)?;
     let mut document: DocumentMut = source.parse()?;
     let typed: Config = toml::from_str(&source)?;
@@ -89,11 +115,6 @@ pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
         }
     }
     if updated != source {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        fs::create_dir_all(parent)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         if let Ok(metadata) = fs::metadata(path) {
             temp.as_file().set_permissions(metadata.permissions())?;
@@ -104,6 +125,7 @@ pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
             return Err("The configuration changed while saving. Try again.".into());
         }
         temp.persist(path)?;
+        directory.sync_all()?;
     }
     draft_from_source(typed, &updated)
 }
@@ -310,6 +332,44 @@ mod tests {
         let typed: Config = saved.try_into()?;
         assert!(typed.shell.wallpaper.image.is_none());
         assert!(typed.notifications.app.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn current_desktop_settings_round_trip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("settings");
+        fs::write(
+            &target,
+            "# keep me\n[[compositor.gesture.bind]]\nfingers=3\ndirection='horizontal'\naction='workspace'\n",
+        )?;
+        let file = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&target, &file)?;
+        let base = load(&file)?;
+        let mut draft = base.clone();
+        draft["shell"]["bar"]["position"] = "bottom".into();
+        draft["compositor"]["keyboard"]["layout"] = "us,de".into();
+        draft["compositor"]["idle_lock_seconds"] = 0.into();
+        draft["compositor"]["locked_power_off_seconds"] = 90.into();
+        draft["compositor"]["input"]["allow_virtual_pointer"] = false.into();
+        let mut direction = path("compositor.gesture.bind");
+        direction.extend([
+            crate::forms::Part::Index(0),
+            crate::forms::Part::Key("direction".into()),
+        ]);
+        crate::forms::select(&mut draft, &direction, Some("vertical".into()));
+        assert_eq!(
+            draft["compositor"]["gesture"]["bind"][0]["action"].as_str(),
+            Some("overview")
+        );
+        save(&file, &base, &draft)?;
+        assert!(file.is_symlink());
+        assert!(fs::read_to_string(target)?.contains("# keep me"));
+        assert_eq!(load(&file)?, draft);
+        let mut invalid = draft.clone();
+        invalid["shell"]["bar"]["height"] = 65.into();
+        assert!(save(&file, &draft, &invalid).is_err());
+        assert_eq!(load(&file)?, draft);
         Ok(())
     }
 }
