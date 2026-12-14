@@ -63,6 +63,11 @@ fn read(path: &Path) -> io::Result<String> {
     }
 }
 
+pub fn valid_capture(mode: Option<&str>, destination: Option<&str>) -> bool {
+    matches!(mode, Some("region" | "output" | "window"))
+        && matches!(destination, Some("save" | "clipboard"))
+}
+
 pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
     // Match knave-config's private writer lock across atomic file replacements.
     let target = match fs::canonicalize(path) {
@@ -103,6 +108,11 @@ pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
         != draft.get("compositor").and_then(|v| v.get("bind"))
     {
         for binding in &typed.compositor.bind {
+            if binding.dispatch == "screenshot"
+                && !matches!(binding.args.as_slice(),[mode,dest] if valid_capture(Some(mode),Some(dest)))
+            {
+                return Err("Screenshot needs a capture mode (region, output or window) and a destination (save or clipboard).".into());
+            }
             if binding.keys.trim().is_empty()
                 || binding.dispatch.trim().is_empty()
                 || (binding.dispatch == "exec"
@@ -336,6 +346,28 @@ mod tests {
     }
 
     #[test]
+    fn invalid_screenshot_is_not_written() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        let base = load(&file)?;
+        for args in [
+            "[]",
+            "['region']",
+            "['area','save']",
+            "['window','file']",
+            "['output','save','extra']",
+        ] {
+            let mut draft = base.clone();
+            let entry: Value =
+                toml::from_str(&format!("keys='F9'\ndispatch='screenshot'\nargs={args}"))?;
+            draft["compositor"]["bind"] = Value::Array(vec![entry]);
+            assert!(save(&file, &base, &draft).is_err());
+            assert!(!file.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn current_desktop_settings_round_trip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let target = dir.path().join("settings");
@@ -347,6 +379,8 @@ mod tests {
         std::os::unix::fs::symlink(&target, &file)?;
         let base = load(&file)?;
         let mut draft = base.clone();
+        draft["compositor"]["titlebar"]["enabled"] = false.into();
+        draft["session"]["window_controls"] = "standard".into();
         draft["shell"]["bar"]["position"] = "bottom".into();
         draft["compositor"]["keyboard"]["layout"] = "us,de".into();
         draft["compositor"]["idle_lock_seconds"] = 0.into();

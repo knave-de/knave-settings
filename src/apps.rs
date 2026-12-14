@@ -192,11 +192,7 @@ pub fn managed_list(
         elements.push(
             Element::new(forms::id(&item, "app-row"), Widget::Panel)
                 .class("app-row")
-                .layout(Layout {
-                    flow: Flow::Row,
-                    align: Align::Center,
-                    ..Default::default()
-                })
+                .layout(Layout::new().flow(Flow::Row).align(Align::Center))
                 .children(cells),
         );
     }

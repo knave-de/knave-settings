@@ -107,7 +107,7 @@ const PAGES: &[Page] = &[
     Page {
         title: "Shortcuts",
         fields: &["compositor.modkey", "compositor.bind"],
-        hint: "Custom bindings replace defaults with the same keys. MOD follows the primary modifier.",
+        hint: "Custom bindings replace defaults with the same keys. Screenshot actions have no default shortcuts; add bindings here or call knave dispatch.",
     },
     Page {
         title: "Gestures",
@@ -178,6 +178,8 @@ const WINDOW_TABS: &[(&str, &[&str])] = &[
     (
         "Behavior",
         &[
+            "compositor.titlebar.enabled",
+            "session.window_controls",
             "compositor.focus_cycle_order",
             "compositor.switch_to_new_window_workspace",
             "compositor.master_percent",
@@ -465,10 +467,7 @@ impl Settings {
                     },
                 ),
             )
-            .layout(Layout {
-                height: Length::Fill,
-                ..Default::default()
-            })
+            .layout(Layout::new().height(Length::Fill))
         });
         let mut default = Element::action_button(
             DEFAULT_WALLPAPER,
@@ -479,18 +478,15 @@ impl Settings {
         Ok(vec![
             Element::new(34, Widget::Panel)
                 .class("wallpaper-frame")
-                .layout(Layout {
-                    width: Length::Px(544.0),
-                    height: Length::Px(305.0),
-                    ..Default::default()
-                })
+                .layout(
+                    Layout::new()
+                        .width(Length::Px(544.0))
+                        .height(Length::Px(305.0)),
+                )
                 .children(image.into_iter().collect()),
             text(35, message),
             Element::new(36, Widget::Panel)
-                .layout(Layout {
-                    flow: Flow::Row,
-                    ..Default::default()
-                })
+                .layout(Layout::new().flow(Flow::Row))
                 .children(vec![
                     Element::action_button(BROWSE, "Import wallpaper…", ButtonVariant::Secondary),
                     default,
@@ -545,6 +541,9 @@ impl Settings {
             if page.title == "Windows" {
                 fields = WINDOW_TABS[self.window_tab].1;
                 content.push(tabs(81, WINDOW_TAB, 3, WINDOW_TABS, self.window_tab));
+                if self.window_tab == 0 {
+                    content.push(text(33,"When titlebars are off, GTK action buttons default to none unless decoupled below."));
+                }
             }
             if page.title == "Window rules" {
                 fields = RULE_TABS[self.rule_tab].1;
@@ -592,10 +591,7 @@ impl Settings {
                 content.push(text(37, "Add a policy by application ID"));
                 content.push(
                     Element::new(38, Widget::Panel)
-                        .layout(Layout {
-                            flow: Flow::Row,
-                            ..Default::default()
-                        })
+                        .layout(Layout::new().flow(Flow::Row))
                         .children(vec![
                             input(POLICY_INPUT, &self.app_id)?,
                             Element::action_button(
@@ -668,29 +664,20 @@ impl Settings {
             vec![footer_button(REVERT, "Revert", ButtonVariant::Ghost), save]
         };
         let root = Element::new(900, Widget::Panel)
-            .layout(Layout {
-                height: Length::Fill,
-                gap: 0.0,
-                ..Default::default()
-            })
+            .layout(Layout::new().height(Length::Fill).gap(0.0))
             .children(vec![
                 Element::new(901, Widget::Panel)
-                    .layout(Layout {
-                        flow: Flow::Row,
-                        height: Length::Fill,
-                        gap: 0.0,
-                        ..Default::default()
-                    })
+                    .layout(Layout::new().flow(Flow::Row).height(Length::Fill).gap(0.0))
                     .children(vec![
                         Element::new(902, Widget::Scroll)
                             .class("settings-nav")
-                            .layout(Layout {
-                                width: Length::Px(218.0),
-                                height: Length::Fill,
-                                padding: 16.0,
-                                gap: 6.0,
-                                ..Default::default()
-                            })
+                            .layout(
+                                Layout::new()
+                                    .width(Length::Px(218.0))
+                                    .height(Length::Fill)
+                                    .padding(16.0)
+                                    .gap(6.0),
+                            )
                             .children(
                                 std::iter::once(Element::heading(
                                     903,
@@ -701,30 +688,22 @@ impl Settings {
                                 .collect(),
                             ),
                         Element::new(904, Widget::Panel)
-                            .layout(Layout {
-                                height: Length::Fill,
-                                padding: 22.0,
-                                ..Default::default()
-                            })
+                            .layout(Layout::new().height(Length::Fill).padding(22.0))
                             .children(vec![
                                 Element::heading(905, heading, HeadingLevel::H1),
                                 Element::new(scroll, Widget::Scroll)
-                                    .layout(Layout {
-                                        height: Length::Fill,
-                                        gap: 12.0,
-                                        ..Default::default()
-                                    })
+                                    .layout(Layout::new().height(Length::Fill).gap(12.0))
                                     .children(content),
                             ]),
                     ]),
                 Element::new(906, Widget::Panel)
                     .class("settings-footer")
-                    .layout(Layout {
-                        flow: Flow::Row,
-                        padding: 10.0,
-                        align: Align::Center,
-                        ..Default::default()
-                    })
+                    .layout(
+                        Layout::new()
+                            .flow(Flow::Row)
+                            .padding(10.0)
+                            .align(Align::Center),
+                    )
                     .children(
                         std::iter::once(text(STATUS, &self.status))
                             .chain(footer_buttons)
@@ -783,6 +762,9 @@ impl Settings {
             }
             (Action::Selected(_, index), Op::Choose(path, options)) => {
                 if let Some(value) = options.get(index as usize) {
+                    if value.as_ref().and_then(Value::as_str) == Some("screenshot") {
+                        self.flush_edits()?;
+                    }
                     forms::select(&mut self.draft, &path, value.clone());
                     self.preview = None;
                 }
@@ -965,8 +947,16 @@ impl Settings {
     }
 }
 
-impl Settings {
-    fn apply_action(&mut self, action: Action) -> AppResult {
+impl Application for Settings {
+    fn app_id(&self) -> Option<&str> {
+        Some("de.knave.Settings")
+    }
+
+    fn scene(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+
+    fn action(&mut self, action: Action, _ctx: &mut AppContext<'_>) -> AppResult {
         let id = match &action {
             Action::Activated(id)
             | Action::TextChanged(id, _)
@@ -987,20 +977,6 @@ impl Settings {
     }
 }
 
-impl Application for Settings {
-    fn app_id(&self) -> Option<&str> {
-        Some("de.knave.Settings")
-    }
-
-    fn scene(&mut self) -> &mut Scene {
-        &mut self.scene
-    }
-
-    fn action(&mut self, action: Action, _ctx: &mut AppContext<'_>) -> AppResult {
-        self.apply_action(action)
-    }
-}
-
 fn text(id: u64, caption: impl Into<String>) -> Element {
     Element::new(id, Widget::Text(caption.into()))
 }
@@ -1008,10 +984,7 @@ fn text(id: u64, caption: impl Into<String>) -> Element {
 fn tabs(id: u64, base: u64, columns: usize, tabs: &[(&str, &[&str])], selected: usize) -> Element {
     Element::new(id, Widget::Panel)
         .class("window-tabs")
-        .layout(Layout {
-            flow: Flow::Grid { columns },
-            ..Default::default()
-        })
+        .layout(Layout::new().flow(Flow::Grid { columns }))
         .children(
             tabs.iter()
                 .enumerate()
@@ -1029,17 +1002,11 @@ fn tabs(id: u64, base: u64, columns: usize, tabs: &[(&str, &[&str])], selected: 
 }
 
 fn small_button(id: u64, label: &str, variant: ButtonVariant) -> Element {
-    Element::action_button(id, label, variant).layout(Layout {
-        width: Length::Px(92.0),
-        ..Default::default()
-    })
+    Element::action_button(id, label, variant).layout(Layout::new().width(Length::Px(92.0)))
 }
 
 fn footer_button(id: u64, label: &str, variant: ButtonVariant) -> Element {
-    Element::action_button(id, label, variant).layout(Layout {
-        width: Length::Px(148.0),
-        ..Default::default()
-    })
+    Element::action_button(id, label, variant).layout(Layout::new().width(Length::Px(148.0)))
 }
 
 fn input(id: u64, value: &str) -> Result<Element, UiError> {
@@ -1050,10 +1017,7 @@ fn browser_view(browser: &wallpaper::Browser) -> config::Result<Vec<Element>> {
     let mut entries = vec![
         text(40, "Choose a PNG or JPEG, or enter its path."),
         Element::new(41, Widget::Panel)
-            .layout(Layout {
-                flow: Flow::Row,
-                ..Default::default()
-            })
+            .layout(Layout::new().flow(Flow::Row))
             .children(vec![
                 input(BROWSER_INPUT, &browser.input)?,
                 Element::action_button(BROWSER_OPEN, "Open", ButtonVariant::Primary),
@@ -1153,7 +1117,8 @@ mod tests {
         let mut launcher = path("shell.bar.left");
         launcher.push(forms::Part::Index(0));
         let section = ElementId(forms::id(&launcher, "section"));
-        app.apply_action(Action::Selected(section, 2))?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        app.action(Action::Selected(section, 2), &mut ctx)?;
         let add = ElementId(forms::id(&path("shell.bar.left"), "add"));
         let Some(Op::AddBarItem(_, options)) = app.actions.get(&add) else {
             panic!("expected unused modules")
@@ -1163,7 +1128,7 @@ mod tests {
             .iter()
             .position(|v| v.as_str() == Some("battery"))
             .unwrap();
-        app.apply_action(Action::Selected(add, battery as _))?;
+        app.action(Action::Selected(add, battery as _), &mut ctx)?;
         app.bar_tab = 2;
         app.render()?;
         let add = ElementId(forms::id(&path("shell.bar.system.items"), "add"));
@@ -1175,7 +1140,7 @@ mod tests {
             .iter()
             .position(|v| v.as_str() == Some("battery"))
             .unwrap();
-        app.apply_action(Action::Selected(add, battery as _))?;
+        app.action(Action::Selected(add, battery as _), &mut ctx)?;
         config::save(&file, &app.baseline, &app.draft)?;
         let saved = config::load(&file)?;
         let bar = &saved["shell"]["bar"];
@@ -1187,14 +1152,69 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_dropdowns_edit_arguments() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        app.page = PAGES.iter().position(|p| p.title == "Shortcuts").unwrap();
+        app.render()?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        let mut binding = path("compositor.bind");
+        app.action(
+            Action::Activated(ElementId(forms::id(&binding, "add"))),
+            &mut ctx,
+        )?;
+        binding.push(forms::Part::Index(0));
+        let mut dispatch = binding.clone();
+        dispatch.push(forms::Part::Key("dispatch".into()));
+        let id = ElementId(forms::id(&dispatch, "control"));
+        let Some(Op::Choose(_, choices)) = app.actions.get(&id) else {
+            panic!("missing actions")
+        };
+        let index = choices
+            .iter()
+            .position(|v| v.as_ref().and_then(Value::as_str) == Some("screenshot"))
+            .unwrap();
+        app.action(Action::Selected(id, index as _), &mut ctx)?;
+        binding.push(forms::Part::Key("args".into()));
+        assert_eq!(
+            forms::get(&app.draft, &binding),
+            Some(&Value::Array(vec!["region".into(), "save".into()]))
+        );
+        for i in 0..2 {
+            let mut arg = binding.clone();
+            arg.push(forms::Part::Index(i));
+            app.action(
+                Action::Selected(ElementId(forms::id(&arg, "control")), 1),
+                &mut ctx,
+            )?;
+        }
+        assert_eq!(
+            forms::get(&app.draft, &binding),
+            Some(&Value::Array(vec!["output".into(), "clipboard".into()]))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn all_pages_render_with_current_defaults() -> AppResult {
         let dir = tempfile::tempdir()?;
         let mut app = Settings::new(dir.path().join("config.toml"))?;
         assert!(app.loaded);
         app.session_options = true;
-        for index in 0..PAGES.len() {
+        for (index, page) in PAGES.iter().enumerate() {
             app.page = index;
-            app.render()?;
+            let tabs = match page.title {
+                "Windows" => WINDOW_TABS.len(),
+                "Window rules" => RULE_TABS.len(),
+                "Status bar" => BAR_TABS.len(),
+                _ => 1,
+            };
+            for tab in 0..tabs {
+                app.window_tab = tab;
+                app.rule_tab = tab;
+                app.bar_tab = tab;
+                app.render()?;
+            }
         }
         Ok(())
     }
