@@ -11,7 +11,7 @@ use std::{
 };
 
 use forms::{Edit, Op, Path, get, get_mut, path, set};
-use knave_app::{AppResult, Application, ThemeProvider, ThemeSelection};
+use knave_app::{AppContext, AppResult, Application, ThemeProvider, ThemeSelection};
 use knave_config::{Config, ConfigDocument, WallpaperFit};
 use knave_ui::{HeadingLevel, ImageFit, ImageStyle, UiImage, toolkit::*};
 use toml::Value;
@@ -465,10 +465,7 @@ impl Settings {
                     },
                 ),
             )
-            .layout(Layout {
-                height: Length::Fill,
-                ..Default::default()
-            })
+            .layout(Layout::new().height(Length::Fill))
         });
         let mut default = Element::action_button(
             DEFAULT_WALLPAPER,
@@ -479,18 +476,15 @@ impl Settings {
         Ok(vec![
             Element::new(34, Widget::Panel)
                 .class("wallpaper-frame")
-                .layout(Layout {
-                    width: Length::Px(544.0),
-                    height: Length::Px(305.0),
-                    ..Default::default()
-                })
+                .layout(
+                    Layout::new()
+                        .width(Length::Px(544.0))
+                        .height(Length::Px(305.0)),
+                )
                 .children(image.into_iter().collect()),
             text(35, message),
             Element::new(36, Widget::Panel)
-                .layout(Layout {
-                    flow: Flow::Row,
-                    ..Default::default()
-                })
+                .layout(Layout::new().flow(Flow::Row))
                 .children(vec![
                     Element::action_button(BROWSE, "Import wallpaper…", ButtonVariant::Secondary),
                     default,
@@ -592,10 +586,7 @@ impl Settings {
                 content.push(text(37, "Add a policy by application ID"));
                 content.push(
                     Element::new(38, Widget::Panel)
-                        .layout(Layout {
-                            flow: Flow::Row,
-                            ..Default::default()
-                        })
+                        .layout(Layout::new().flow(Flow::Row))
                         .children(vec![
                             input(POLICY_INPUT, &self.app_id)?,
                             Element::action_button(
@@ -668,29 +659,20 @@ impl Settings {
             vec![footer_button(REVERT, "Revert", ButtonVariant::Ghost), save]
         };
         let root = Element::new(900, Widget::Panel)
-            .layout(Layout {
-                height: Length::Fill,
-                gap: 0.0,
-                ..Default::default()
-            })
+            .layout(Layout::new().height(Length::Fill).gap(0.0))
             .children(vec![
                 Element::new(901, Widget::Panel)
-                    .layout(Layout {
-                        flow: Flow::Row,
-                        height: Length::Fill,
-                        gap: 0.0,
-                        ..Default::default()
-                    })
+                    .layout(Layout::new().flow(Flow::Row).height(Length::Fill).gap(0.0))
                     .children(vec![
                         Element::new(902, Widget::Scroll)
                             .class("settings-nav")
-                            .layout(Layout {
-                                width: Length::Px(218.0),
-                                height: Length::Fill,
-                                padding: 16.0,
-                                gap: 6.0,
-                                ..Default::default()
-                            })
+                            .layout(
+                                Layout::new()
+                                    .width(Length::Px(218.0))
+                                    .height(Length::Fill)
+                                    .padding(16.0)
+                                    .gap(6.0),
+                            )
                             .children(
                                 std::iter::once(Element::heading(
                                     903,
@@ -701,30 +683,22 @@ impl Settings {
                                 .collect(),
                             ),
                         Element::new(904, Widget::Panel)
-                            .layout(Layout {
-                                height: Length::Fill,
-                                padding: 22.0,
-                                ..Default::default()
-                            })
+                            .layout(Layout::new().height(Length::Fill).padding(22.0))
                             .children(vec![
                                 Element::heading(905, heading, HeadingLevel::H1),
                                 Element::new(scroll, Widget::Scroll)
-                                    .layout(Layout {
-                                        height: Length::Fill,
-                                        gap: 12.0,
-                                        ..Default::default()
-                                    })
+                                    .layout(Layout::new().height(Length::Fill).gap(12.0))
                                     .children(content),
                             ]),
                     ]),
                 Element::new(906, Widget::Panel)
                     .class("settings-footer")
-                    .layout(Layout {
-                        flow: Flow::Row,
-                        padding: 10.0,
-                        align: Align::Center,
-                        ..Default::default()
-                    })
+                    .layout(
+                        Layout::new()
+                            .flow(Flow::Row)
+                            .padding(10.0)
+                            .align(Align::Center),
+                    )
                     .children(
                         std::iter::once(text(STATUS, &self.status))
                             .chain(footer_buttons)
@@ -974,7 +948,7 @@ impl Application for Settings {
         &mut self.scene
     }
 
-    fn action(&mut self, action: Action) -> AppResult {
+    fn action(&mut self, action: Action, _ctx: &mut AppContext<'_>) -> AppResult {
         let id = match &action {
             Action::Activated(id)
             | Action::TextChanged(id, _)
@@ -1002,10 +976,7 @@ fn text(id: u64, caption: impl Into<String>) -> Element {
 fn tabs(id: u64, base: u64, columns: usize, tabs: &[(&str, &[&str])], selected: usize) -> Element {
     Element::new(id, Widget::Panel)
         .class("window-tabs")
-        .layout(Layout {
-            flow: Flow::Grid { columns },
-            ..Default::default()
-        })
+        .layout(Layout::new().flow(Flow::Grid { columns }))
         .children(
             tabs.iter()
                 .enumerate()
@@ -1023,17 +994,11 @@ fn tabs(id: u64, base: u64, columns: usize, tabs: &[(&str, &[&str])], selected: 
 }
 
 fn small_button(id: u64, label: &str, variant: ButtonVariant) -> Element {
-    Element::action_button(id, label, variant).layout(Layout {
-        width: Length::Px(92.0),
-        ..Default::default()
-    })
+    Element::action_button(id, label, variant).layout(Layout::new().width(Length::Px(92.0)))
 }
 
 fn footer_button(id: u64, label: &str, variant: ButtonVariant) -> Element {
-    Element::action_button(id, label, variant).layout(Layout {
-        width: Length::Px(148.0),
-        ..Default::default()
-    })
+    Element::action_button(id, label, variant).layout(Layout::new().width(Length::Px(148.0)))
 }
 
 fn input(id: u64, value: &str) -> Result<Element, UiError> {
@@ -1044,10 +1009,7 @@ fn browser_view(browser: &wallpaper::Browser) -> config::Result<Vec<Element>> {
     let mut entries = vec![
         text(40, "Choose a PNG or JPEG, or enter its path."),
         Element::new(41, Widget::Panel)
-            .layout(Layout {
-                flow: Flow::Row,
-                ..Default::default()
-            })
+            .layout(Layout::new().flow(Flow::Row))
             .children(vec![
                 input(BROWSER_INPUT, &browser.input)?,
                 Element::action_button(BROWSER_OPEN, "Open", ButtonVariant::Primary),
@@ -1112,7 +1074,7 @@ impl ThemeProvider for DesktopTheme {
             .map_err(|error| error.to_string())?
             .flatten()
             .unwrap_or_default();
-        Ok(ThemeSelection { policy, stylesheet })
+        Ok(ThemeSelection::new(policy, stylesheet))
     }
 
     fn watch_paths(&self) -> Vec<PathBuf> {
@@ -1147,7 +1109,8 @@ mod tests {
         let mut launcher = path("shell.bar.left");
         launcher.push(forms::Part::Index(0));
         let section = ElementId(forms::id(&launcher, "section"));
-        app.action(Action::Selected(section, 2))?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        app.action(Action::Selected(section, 2), &mut ctx)?;
         let add = ElementId(forms::id(&path("shell.bar.left"), "add"));
         let Some(Op::AddBarItem(_, options)) = app.actions.get(&add) else {
             panic!("expected unused modules")
@@ -1157,7 +1120,7 @@ mod tests {
             .iter()
             .position(|v| v.as_str() == Some("battery"))
             .unwrap();
-        app.action(Action::Selected(add, battery as _))?;
+        app.action(Action::Selected(add, battery as _), &mut ctx)?;
         app.bar_tab = 2;
         app.render()?;
         let add = ElementId(forms::id(&path("shell.bar.system.items"), "add"));
@@ -1169,7 +1132,7 @@ mod tests {
             .iter()
             .position(|v| v.as_str() == Some("battery"))
             .unwrap();
-        app.action(Action::Selected(add, battery as _))?;
+        app.action(Action::Selected(add, battery as _), &mut ctx)?;
         config::save(&file, &app.baseline, &app.draft)?;
         let saved = config::load(&file)?;
         let bar = &saved["shell"]["bar"];

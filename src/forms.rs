@@ -336,10 +336,7 @@ impl Form<'_> {
                     );
                     input = Element::new(id(path, "app-field"), Widget::Panel)
                         .class("settings-row")
-                        .layout(Layout {
-                            flow: Flow::Row,
-                            ..Default::default()
-                        })
+                        .layout(Layout::new().flow(Flow::Row))
                         .children(vec![
                             input,
                             crate::footer_button(browse, "Choose app…", ButtonVariant::Secondary),
@@ -465,11 +462,7 @@ impl Form<'_> {
         let mut rows = vec![
             Element::new(id(group, "header"), Widget::Panel)
                 .class("settings-row")
-                .layout(Layout {
-                    flow: Flow::Row,
-                    align: Align::Center,
-                    ..Default::default()
-                })
+                .layout(Layout::new().flow(Flow::Row).align(Align::Center))
                 .children(header),
         ];
         for (index, value) in items.iter().enumerate() {
@@ -504,11 +497,7 @@ impl Form<'_> {
             rows.push(
                 Element::new(id(&item, "actions"), Widget::Panel)
                     .class("app-row")
-                    .layout(Layout {
-                        flow: Flow::Row,
-                        align: Align::Center,
-                        ..Default::default()
-                    })
+                    .layout(Layout::new().flow(Flow::Row).align(Align::Center))
                     .children(controls),
             );
         }
@@ -563,10 +552,7 @@ impl Form<'_> {
         children.push(
             Element::new(id(path, "add-buttons"), Widget::Panel)
                 .class("window-tabs")
-                .layout(Layout {
-                    flow: Flow::Row,
-                    ..Default::default()
-                })
+                .layout(Layout::new().flow(Flow::Row))
                 .children(add_buttons),
         );
         if items.is_empty() {
@@ -628,11 +614,7 @@ impl Form<'_> {
                     0,
                     Element::new(id(&item, "actions"), Widget::Panel)
                         .class("app-row")
-                        .layout(Layout {
-                            flow: Flow::Row,
-                            align: Align::Center,
-                            ..Default::default()
-                        })
+                        .layout(Layout::new().flow(Flow::Row).align(Align::Center))
                         .children(controls),
                 );
                 children.push(field);
@@ -640,11 +622,7 @@ impl Form<'_> {
                 children.push(
                     Element::new(id(&item, "actions"), Widget::Panel)
                         .class("app-row")
-                        .layout(Layout {
-                            flow: Flow::Row,
-                            align: Align::Center,
-                            ..Default::default()
-                        })
+                        .layout(Layout::new().flow(Flow::Row).align(Align::Center))
                         .children(std::iter::once(field).chain(buttons).collect()),
                 );
             }
@@ -693,11 +671,11 @@ pub fn list_buttons(
 pub fn row(path: &[Part], label: &str, control: Element) -> Element {
     Element::new(id(path, "row"), Widget::Panel)
         .class("settings-row")
-        .layout(Layout {
-            flow: Flow::Grid { columns: 2 },
-            align: Align::Center,
-            ..Default::default()
-        })
+        .layout(
+            Layout::new()
+                .flow(Flow::Grid { columns: 2 })
+                .align(Align::Center),
+        )
         .children(vec![
             Element::new(id(path, "label"), Widget::Text(label.into())).class("settings-label"),
             control,
