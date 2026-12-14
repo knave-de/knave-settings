@@ -1157,8 +1157,12 @@ mod tests {
         let mut app = Settings::new(dir.path().join("config.toml"))?;
         app.page = PAGES.iter().position(|p| p.title == "Shortcuts").unwrap();
         app.render()?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
         let mut binding = path("compositor.bind");
-        app.action(Action::Activated(ElementId(forms::id(&binding, "add"))))?;
+        app.action(
+            Action::Activated(ElementId(forms::id(&binding, "add"))),
+            &mut ctx,
+        )?;
         binding.push(forms::Part::Index(0));
         let mut dispatch = binding.clone();
         dispatch.push(forms::Part::Key("dispatch".into()));
@@ -1170,7 +1174,7 @@ mod tests {
             .iter()
             .position(|v| v.as_ref().and_then(Value::as_str) == Some("screenshot"))
             .unwrap();
-        app.action(Action::Selected(id, index as _))?;
+        app.action(Action::Selected(id, index as _), &mut ctx)?;
         binding.push(forms::Part::Key("args".into()));
         assert_eq!(
             forms::get(&app.draft, &binding),
@@ -1179,7 +1183,10 @@ mod tests {
         for i in 0..2 {
             let mut arg = binding.clone();
             arg.push(forms::Part::Index(i));
-            app.action(Action::Selected(ElementId(forms::id(&arg, "control")), 1))?;
+            app.action(
+                Action::Selected(ElementId(forms::id(&arg, "control")), 1),
+                &mut ctx,
+            )?;
         }
         assert_eq!(
             forms::get(&app.draft, &binding),
