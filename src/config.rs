@@ -4,17 +4,15 @@ use std::{
     path::Path,
 };
 
-use knave_config::Config;
+use knave_config::{Config, ConfigDocument};
 use toml::{Table, Value};
 use toml_edit::{DocumentMut, Item};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn load(path: &Path) -> Result<Value> {
-    let source = read(path)?;
-    let typed: Config = toml::from_str(&source)?;
-    typed.validate()?;
-    draft_from_source(typed, &source)
+    let document = ConfigDocument::load_session_path(path)?;
+    draft_from_source(document.config().clone(), &document.effective_source())
 }
 
 fn draft_from_source(typed: Config, source: &str) -> Result<Value> {
@@ -70,6 +68,7 @@ pub fn valid_capture(mode: Option<&str>, destination: Option<&str>) -> bool {
 
 pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
     // Match knave-config's private writer lock across atomic file replacements.
+    let user_path = path;
     let target = match fs::canonicalize(path) {
         Ok(target) => target,
         Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => path.to_owned(),
@@ -97,13 +96,13 @@ pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
     }
     let source = read(path)?;
     let mut document: DocumentMut = source.parse()?;
-    let typed: Config = toml::from_str(&source)?;
-    let latest = draft_from_source(typed, &source)?;
+    let current = ConfigDocument::load_session_path(user_path)?;
+    let latest = draft_from_source(current.config().clone(), &current.effective_source())?;
     let mut keys = Vec::new();
     patch(document.as_table_mut(), &mut keys, baseline, draft, &latest)?;
     let updated = document.to_string();
-    let typed: Config = toml::from_str(&updated)?;
-    typed.validate()?;
+    let candidate = current.with_user_source(&updated)?;
+    let typed = candidate.config();
     if baseline.get("compositor").and_then(|v| v.get("bind"))
         != draft.get("compositor").and_then(|v| v.get("bind"))
     {
@@ -137,7 +136,7 @@ pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
         temp.persist(path)?;
         directory.sync_all()?;
     }
-    draft_from_source(typed, &updated)
+    draft_from_source(typed.clone(), &candidate.effective_source())
 }
 
 fn patch(

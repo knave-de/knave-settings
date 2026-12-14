@@ -1049,7 +1049,7 @@ struct DesktopTheme(PathBuf);
 
 impl DesktopTheme {
     fn selected(&self) -> (ThemePolicy, Option<PathBuf>) {
-        let document = ConfigDocument::load(&self.0).ok();
+        let document = ConfigDocument::load_session_path(&self.0).ok();
         let appearance = document
             .as_ref()
             .map(|d| d.config().appearance.clone())
@@ -1087,7 +1087,10 @@ impl ThemeProvider for DesktopTheme {
 
     fn watch_paths(&self) -> Vec<PathBuf> {
         let (_, stylesheet) = self.selected();
-        std::iter::once(self.0.clone()).chain(stylesheet).collect()
+        std::iter::once(self.0.clone())
+            .chain(ConfigDocument::system_paths())
+            .chain(stylesheet)
+            .collect()
     }
 }
 
