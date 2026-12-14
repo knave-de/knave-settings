@@ -11,7 +11,7 @@ use std::{
 };
 
 use forms::{Edit, Op, Path, get, get_mut, path, set};
-use knave_app::{AppResult, Application, ThemeProvider, ThemeSelection};
+use knave_app::{AppContext, AppResult, Application, ThemeProvider, ThemeSelection};
 use knave_config::{Config, ConfigDocument, WallpaperFit};
 use knave_ui::{HeadingLevel, ImageFit, ImageStyle, UiImage, toolkit::*};
 use toml::Value;
@@ -965,16 +965,8 @@ impl Settings {
     }
 }
 
-impl Application for Settings {
-    fn app_id(&self) -> Option<&str> {
-        Some("de.knave.Settings")
-    }
-
-    fn scene(&mut self) -> &mut Scene {
-        &mut self.scene
-    }
-
-    fn action(&mut self, action: Action) -> AppResult {
+impl Settings {
+    fn apply_action(&mut self, action: Action) -> AppResult {
         let id = match &action {
             Action::Activated(id)
             | Action::TextChanged(id, _)
@@ -992,6 +984,20 @@ impl Application for Settings {
                 self.render()
             }
         }
+    }
+}
+
+impl Application for Settings {
+    fn app_id(&self) -> Option<&str> {
+        Some("de.knave.Settings")
+    }
+
+    fn scene(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+
+    fn action(&mut self, action: Action, _ctx: &mut AppContext<'_>) -> AppResult {
+        self.apply_action(action)
     }
 }
 
@@ -1112,7 +1118,7 @@ impl ThemeProvider for DesktopTheme {
             .map_err(|error| error.to_string())?
             .flatten()
             .unwrap_or_default();
-        Ok(ThemeSelection { policy, stylesheet })
+        Ok(ThemeSelection::new(policy, stylesheet))
     }
 
     fn watch_paths(&self) -> Vec<PathBuf> {
@@ -1147,7 +1153,7 @@ mod tests {
         let mut launcher = path("shell.bar.left");
         launcher.push(forms::Part::Index(0));
         let section = ElementId(forms::id(&launcher, "section"));
-        app.action(Action::Selected(section, 2))?;
+        app.apply_action(Action::Selected(section, 2))?;
         let add = ElementId(forms::id(&path("shell.bar.left"), "add"));
         let Some(Op::AddBarItem(_, options)) = app.actions.get(&add) else {
             panic!("expected unused modules")
@@ -1157,7 +1163,7 @@ mod tests {
             .iter()
             .position(|v| v.as_str() == Some("battery"))
             .unwrap();
-        app.action(Action::Selected(add, battery as _))?;
+        app.apply_action(Action::Selected(add, battery as _))?;
         app.bar_tab = 2;
         app.render()?;
         let add = ElementId(forms::id(&path("shell.bar.system.items"), "add"));
@@ -1169,7 +1175,7 @@ mod tests {
             .iter()
             .position(|v| v.as_str() == Some("battery"))
             .unwrap();
-        app.action(Action::Selected(add, battery as _))?;
+        app.apply_action(Action::Selected(add, battery as _))?;
         config::save(&file, &app.baseline, &app.draft)?;
         let saved = config::load(&file)?;
         let bar = &saved["shell"]["bar"];
