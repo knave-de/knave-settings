@@ -1,6 +1,7 @@
 # Knave Settings
 
 Native desktop settings for Knave, built with `knave-app` and `knave-ui`.
+Settings shows inherited system values and saves edits as user overrides.
 
 Run from this checkout on Wayland or X11:
 
@@ -42,6 +43,6 @@ lock**, set either timeout to zero to disable that timer.
 In **Windows → Behavior**, toggle server-side titlebars. GTK action buttons
 follow titlebars by default. Choose **Standard** or **None** to set them independently.
 
-Screenshots have no default shortcuts. In **Shortcuts**, add a shortcut, enter
-the keys and choose **Screenshot**. Pick a region, output or window and either
+Knave includes Print shortcuts for screenshots. In **Shortcuts**, add a
+shortcut, enter the keys and choose **Screenshot** to add or override a binding. Pick a region, output or window and either
 save to Pictures or copy to the clipboard. Choose **Reload** to bind configuration reload.
