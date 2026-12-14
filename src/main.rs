@@ -107,7 +107,7 @@ const PAGES: &[Page] = &[
     Page {
         title: "Shortcuts",
         fields: &["compositor.modkey", "compositor.bind"],
-        hint: "Custom bindings replace defaults with the same keys. MOD follows the primary modifier.",
+        hint: "Custom bindings replace defaults with the same keys. Screenshot actions have no default shortcuts; add bindings here or call knave dispatch.",
     },
     Page {
         title: "Gestures",
@@ -178,6 +178,8 @@ const WINDOW_TABS: &[(&str, &[&str])] = &[
     (
         "Behavior",
         &[
+            "compositor.titlebar.enabled",
+            "session.window_controls",
             "compositor.focus_cycle_order",
             "compositor.switch_to_new_window_workspace",
             "compositor.master_percent",
@@ -539,6 +541,9 @@ impl Settings {
             if page.title == "Windows" {
                 fields = WINDOW_TABS[self.window_tab].1;
                 content.push(tabs(81, WINDOW_TAB, 3, WINDOW_TABS, self.window_tab));
+                if self.window_tab == 0 {
+                    content.push(text(33,"When titlebars are off, GTK action buttons default to none unless decoupled below."));
+                }
             }
             if page.title == "Window rules" {
                 fields = RULE_TABS[self.rule_tab].1;
@@ -757,6 +762,9 @@ impl Settings {
             }
             (Action::Selected(_, index), Op::Choose(path, options)) => {
                 if let Some(value) = options.get(index as usize) {
+                    if value.as_ref().and_then(Value::as_str) == Some("screenshot") {
+                        self.flush_edits()?;
+                    }
                     forms::select(&mut self.draft, &path, value.clone());
                     self.preview = None;
                 }
@@ -1144,14 +1152,69 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_dropdowns_edit_arguments() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        app.page = PAGES.iter().position(|p| p.title == "Shortcuts").unwrap();
+        app.render()?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        let mut binding = path("compositor.bind");
+        app.action(
+            Action::Activated(ElementId(forms::id(&binding, "add"))),
+            &mut ctx,
+        )?;
+        binding.push(forms::Part::Index(0));
+        let mut dispatch = binding.clone();
+        dispatch.push(forms::Part::Key("dispatch".into()));
+        let id = ElementId(forms::id(&dispatch, "control"));
+        let Some(Op::Choose(_, choices)) = app.actions.get(&id) else {
+            panic!("missing actions")
+        };
+        let index = choices
+            .iter()
+            .position(|v| v.as_ref().and_then(Value::as_str) == Some("screenshot"))
+            .unwrap();
+        app.action(Action::Selected(id, index as _), &mut ctx)?;
+        binding.push(forms::Part::Key("args".into()));
+        assert_eq!(
+            forms::get(&app.draft, &binding),
+            Some(&Value::Array(vec!["region".into(), "save".into()]))
+        );
+        for i in 0..2 {
+            let mut arg = binding.clone();
+            arg.push(forms::Part::Index(i));
+            app.action(
+                Action::Selected(ElementId(forms::id(&arg, "control")), 1),
+                &mut ctx,
+            )?;
+        }
+        assert_eq!(
+            forms::get(&app.draft, &binding),
+            Some(&Value::Array(vec!["output".into(), "clipboard".into()]))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn all_pages_render_with_current_defaults() -> AppResult {
         let dir = tempfile::tempdir()?;
         let mut app = Settings::new(dir.path().join("config.toml"))?;
         assert!(app.loaded);
         app.session_options = true;
-        for index in 0..PAGES.len() {
+        for (index, page) in PAGES.iter().enumerate() {
             app.page = index;
-            app.render()?;
+            let tabs = match page.title {
+                "Windows" => WINDOW_TABS.len(),
+                "Window rules" => RULE_TABS.len(),
+                "Status bar" => BAR_TABS.len(),
+                _ => 1,
+            };
+            for tab in 0..tabs {
+                app.window_tab = tab;
+                app.rule_tab = tab;
+                app.bar_tab = tab;
+                app.render()?;
+            }
         }
         Ok(())
     }

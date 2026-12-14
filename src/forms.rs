@@ -61,6 +61,14 @@ pub fn set(root: &mut Value, path: &[Part], value: Option<Value>) {
 }
 
 pub fn select(root: &mut Value, path: &[Part], value: Option<Value>) {
+    if schema_key(path) == "compositor.bind.*.dispatch"
+        && value.as_ref().and_then(Value::as_str) == Some("screenshot")
+    {
+        let args = child(&path[..path.len() - 1], Part::Key("args".into()));
+        if !get(root,&args).and_then(Value::as_array).is_some_and(|items| matches!(items.as_slice(), [mode,dest] if crate::config::valid_capture(mode.as_str(),dest.as_str()))) {
+            set(root,&args,Some(Value::Array(vec!["region".into(),"save".into()])));
+        }
+    }
     if schema_key(path) == "compositor.gesture.bind.*.direction" {
         let action = child(&path[..path.len() - 1], Part::Key("action".into()));
         if get(root, &action).and_then(Value::as_str) != Some("none") {
@@ -221,8 +229,22 @@ impl Form<'_> {
                     }))
                     .collect()
             };
-        let options = if key.ends_with(".workspace") && key.starts_with("compositor.window_rules.")
+        let options = if key == "compositor.bind.*.args.*"
+            && screenshot_args(self.draft, &path[..path.len() - 1])
         {
+            match path.last() {
+                Some(Part::Index(0)) => Some(string_choices(&[
+                    ("Region", "region"),
+                    ("Output", "output"),
+                    ("Window", "window"),
+                ])),
+                Some(Part::Index(1)) => Some(string_choices(&[
+                    ("Save to Pictures", "save"),
+                    ("Copy to clipboard", "clipboard"),
+                ])),
+                _ => None,
+            }
+        } else if key.ends_with(".workspace") && key.starts_with("compositor.window_rules.") {
             Some(workspace_options())
         } else {
             let mut options = choices(&key, optional.as_ref());
@@ -530,6 +552,20 @@ impl Form<'_> {
             name,
             HeadingLevel::H2,
         )];
+        if key == "compositor.bind.*.args" && screenshot_args(self.draft, path) && items.len() == 2
+        {
+            for (i, label) in ["Capture mode", "Destination"].into_iter().enumerate() {
+                children.push(self.field(
+                    &child(path, Part::Index(i)),
+                    label,
+                    Some(&items[i]),
+                    false,
+                )?);
+            }
+            return Ok(Element::new(id(path, "list"), Widget::Panel)
+                .class("settings-group")
+                .children(children));
+        }
         let mut add_buttons = Vec::new();
         if key == "compositor.window_rules.application" {
             let choose =
@@ -726,6 +762,8 @@ fn label(path: &[Part]) -> String {
         "compositor.switch_to_new_window_workspace" => {
             "Follow new windows to their assigned workspace".into()
         }
+        "compositor.titlebar.enabled" => "Show server-side window titlebars".into(),
+        "session.window_controls" => "GTK window action buttons".into(),
         "compositor.focus_cycle_order" => "Window switching order".into(),
         "compositor.window_rules.rule" => "Specific window rules".into(),
         "notifications.app" => "Application policies".into(),
@@ -793,6 +831,20 @@ fn optional_kind(key: &str) -> Option<Value> {
     })
 }
 
+fn screenshot_args(draft: &Value, path: &[Part]) -> bool {
+    get(draft, &path[..path.len() - 1])
+        .and_then(|v| v.get("dispatch"))
+        .and_then(Value::as_str)
+        == Some("screenshot")
+}
+
+fn string_choices(items: &[(&str, &str)]) -> Vec<(String, Option<Value>)> {
+    items
+        .iter()
+        .map(|&(label, value)| (label.into(), Some(value.into())))
+        .collect()
+}
+
 fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Value>)>> {
     let values: &[&str] = match key {
         "appearance.theme.mode" => &["system", "dark", "light"],
@@ -855,6 +907,7 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
             "next-workspace",
             "previous-workspace",
             "quit",
+            "reload",
             "reset-master",
             "resize-master",
             "resize-window",
@@ -871,6 +924,13 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
         "compositor.window_rules.application.*.placement"
         | "compositor.window_rules.rule.*.set.placement" => &["tiled", "floating"],
         "compositor.window_rules.apply" => &["on_open"],
+        "session.window_controls" => {
+            return Some(string_choices(&[
+                ("Follow titlebars (auto)", "auto"),
+                ("Standard (minimize, maximize, close)", "standard"),
+                ("None", "none"),
+            ]));
+        }
         "session.backend" => &["auto", "tty", "winit"],
         _ if optional.is_some_and(Value::is_bool) => {
             return Some(vec![

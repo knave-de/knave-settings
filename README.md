@@ -38,3 +38,10 @@ format. In **Layout**, choose a module’s section to move it, or use **Up** and
 **Keyboard** edits XKB layouts and repeat timing. **Gestures** pairs horizontal
 swipes with workspace switching and vertical swipes with Overview. In **Screen
 lock**, set either timeout to zero to disable that timer.
+
+In **Windows → Behavior**, toggle server-side titlebars. GTK action buttons
+follow titlebars by default. Choose **Standard** or **None** to set them independently.
+
+Screenshots have no default shortcuts. In **Shortcuts**, add a shortcut, enter
+the keys and choose **Screenshot**. Pick a region, output or window and either
+save to Pictures or copy to the clipboard. Choose **Reload** to bind configuration reload.
