@@ -5,8 +5,8 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-knave-app = { git = "https://github.com/knave-de/knave-ui.git", rev = "c387e1da864a193d440208aa6d63f817194778c2" }
-knave-ui = { git = "https://github.com/knave-de/knave-ui.git", rev = "c387e1da864a193d440208aa6d63f817194778c2" }
+knave-app = { git = "https://github.com/knave-de/knave-ui.git", rev = "73f070d61f067ce7f3dcc136b0ad7dd1975378ff" }
+knave-ui = { git = "https://github.com/knave-de/knave-ui.git", rev = "73f070d61f067ce7f3dcc136b0ad7dd1975378ff" }
 knave-config = { git = "https://github.com/knave-de/knave.git", rev = "def6e86bb2c44108285f9cc47ad16ad267263b48" }
 knave-apps = { git = "https://github.com/knave-de/knave.git", rev = "def6e86bb2c44108285f9cc47ad16ad267263b48" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
