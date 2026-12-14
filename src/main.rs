@@ -1094,7 +1094,37 @@ impl ThemeProvider for DesktopTheme {
     }
 }
 
+const DISPLAY_VERSION: &str = env!("KNAVE_DISPLAY_VERSION");
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CliAction {
+    Run,
+    PrintVersion,
+    PrintHelp,
+}
+
+fn parse_args(args: &[String]) -> Result<CliAction, String> {
+    match args {
+        [] => Ok(CliAction::Run),
+        [flag] if flag == "-V" || flag == "--version" => Ok(CliAction::PrintVersion),
+        [flag] if flag == "-h" || flag == "--help" => Ok(CliAction::PrintHelp),
+        [other, ..] => Err(format!("unknown argument: {other}")),
+    }
+}
+
 fn main() -> AppResult {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match parse_args(&args)? {
+        CliAction::PrintVersion => {
+            println!("knave-settings {DISPLAY_VERSION}");
+            return Ok(());
+        }
+        CliAction::PrintHelp => {
+            println!("usage: knave-settings [--version] [--help]");
+            return Ok(());
+        }
+        CliAction::Run => {}
+    }
     let file = ConfigDocument::default_path()?;
     knave_app::run_with_theme_provider(
         "Knave Settings",
@@ -1196,6 +1226,21 @@ mod tests {
             Some(&Value::Array(vec!["output".into(), "clipboard".into()]))
         );
         Ok(())
+    }
+
+    #[test]
+    fn cli_parses_version_and_help_flags() {
+        assert_eq!(parse_args(&[]).unwrap(), CliAction::Run);
+        assert_eq!(
+            parse_args(&["--version".into()]).unwrap(),
+            CliAction::PrintVersion
+        );
+        assert_eq!(parse_args(&["-V".into()]).unwrap(), CliAction::PrintVersion);
+        assert_eq!(
+            parse_args(&["--help".into()]).unwrap(),
+            CliAction::PrintHelp
+        );
+        assert!(parse_args(&["--unknown".into()]).is_err());
     }
 
     #[test]
