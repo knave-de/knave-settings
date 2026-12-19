@@ -32,6 +32,11 @@ In **Startup & dock**, choose installed apps to open at login or pin in
 Overview. **Window rules** lets you choose an app or match a window by title
 or app ID.
 
+**Environment** edits the session variables Knave passes to apps, stored as
+`KEY=value` lines in `environment` next to `config.toml` (or the file set by
+`compositor.environment_file`). Comments in that file are kept. Restart running
+apps to pick up changes.
+
 In **Status bar**, use **General** for placement, height, autohide and clock
 format. In **Layout**, choose a module’s section to move it, or use **Up** and
 **Down** to reorder it. **Indicators** controls the items inside **System**.

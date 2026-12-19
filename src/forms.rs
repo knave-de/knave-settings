@@ -125,6 +125,10 @@ pub enum Op {
     Remove(Path),
     Move(Path, usize, usize),
     Expand(Path),
+    EnvName(usize),
+    EnvValue(usize),
+    EnvRemove(usize),
+    EnvAdd,
 }
 
 #[derive(Clone)]
@@ -808,7 +812,7 @@ fn optional_keys(key: &str) -> &'static [&'static str] {
 
 fn optional_kind(key: &str) -> Option<Value> {
     let (parent, name) = key.rsplit_once('.')?;
-    if !optional_keys(parent).contains(&name) && key != "compositor.environment_file" {
+    if !optional_keys(parent).contains(&name) {
         return None;
     }
     Some(match name {

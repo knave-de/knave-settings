@@ -1,5 +1,6 @@
 mod apps;
 mod config;
+mod environment;
 mod forms;
 mod wallpaper;
 
@@ -142,6 +143,11 @@ const PAGES: &[Page] = &[
         fields: &[],
         hint: "",
     },
+    Page {
+        title: "Environment",
+        fields: &[],
+        hint: "Variables for apps started by Knave. They add to or replace Knave's Wayland defaults. Restart running apps to pick up changes.",
+    },
 ];
 
 const BAR_TABS: &[(&str, &[&str])] = &[
@@ -239,6 +245,7 @@ struct Settings {
     bar_tab: usize,
     rule_tab: usize,
     session_options: bool,
+    environment: Result<environment::Environment, String>,
 }
 
 impl Settings {
@@ -266,6 +273,7 @@ impl Settings {
             bar_tab: 0,
             rule_tab: 0,
             session_options: false,
+            environment: Err(String::new()),
         };
         app.load();
         app.scene.set_stylesheet(CSS)?;
@@ -283,6 +291,8 @@ impl Settings {
                 self.preview = None;
                 self.loaded = true;
                 self.status.clear();
+                self.environment = environment::Environment::load(&self.file, &self.draft)
+                    .map_err(|error| error.to_string());
             }
             Err(error) => {
                 self.loaded = false;
@@ -311,6 +321,9 @@ impl Settings {
 
     fn save(&mut self) -> config::Result<String> {
         self.flush_edits()?;
+        if let Ok(environment) = &self.environment {
+            environment.validate()?;
+        }
         let mut draft = self.draft.clone();
         let imported = self
             .import
@@ -343,6 +356,11 @@ impl Settings {
         self.draft = saved;
         self.import = None;
         self.preview = None;
+        if let Ok(environment) = &mut self.environment {
+            environment
+                .save()
+                .map_err(|error| format!("Settings saved. Environment not saved: {error}"))?;
+        }
         let output = Command::new("knave").arg("reload").output();
         Ok(match output {
             Ok(result) if result.status.success() => "Settings saved and reloaded.".into(),
@@ -513,6 +531,9 @@ impl Settings {
             if page.title == "Display" {
                 content.extend(self.wallpaper()?);
             }
+            if page.title == "Environment" {
+                content.extend(self.environment_view()?);
+            }
             if page.title == "Input & devices" {
                 if let Some(names) = &self.devices {
                     content.push(text(31, names));
@@ -570,7 +591,6 @@ impl Settings {
                         "portal.enabled",
                         "session.restart_on_failure",
                         "session.backend",
-                        "compositor.environment_file",
                     ];
                 }
             }
@@ -812,9 +832,92 @@ impl Settings {
                     });
                 }
             }
+            (
+                Action::TextChanged(_, text) | Action::Cut { text, .. },
+                op @ (Op::EnvName(index) | Op::EnvValue(index)),
+            ) => {
+                if let Ok(environment) = &mut self.environment
+                    && let Some(variable) = environment.variables.get_mut(index)
+                {
+                    if matches!(op, Op::EnvName(_)) {
+                        variable.name = text;
+                    } else {
+                        variable.value = text;
+                    }
+                }
+                return Ok(false);
+            }
+            (Action::Activated(_), Op::EnvAdd) => {
+                if let Ok(environment) = &mut self.environment {
+                    environment.variables.push(Default::default());
+                }
+            }
+            (Action::Activated(_), Op::EnvRemove(index)) => {
+                if let Ok(environment) = &mut self.environment
+                    && index < environment.variables.len()
+                {
+                    environment.variables.remove(index);
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn environment_view(&mut self) -> config::Result<Vec<Element>> {
+        let environment = match &self.environment {
+            Ok(environment) => environment,
+            Err(error) => {
+                return Ok(vec![text(
+                    50,
+                    format!(
+                        "Could not read the environment file. {error} Fix it, then choose Revert."
+                    ),
+                )]);
+            }
+        };
+        let key = path("environment");
+        let add = forms::id(&key, "add");
+        self.actions.insert(ElementId(add), Op::EnvAdd);
+        let mut rows = vec![
+            Element::new(51, Widget::Panel)
+                .class("settings-row")
+                .layout(Layout::new().flow(Flow::Row).align(Align::Center))
+                .children(vec![
+                    Element::heading(52, "Environment variables", HeadingLevel::H2),
+                    footer_button(add, "Add variable", ButtonVariant::Secondary),
+                ]),
+            text(53, format!("Saved in {}", environment.path.display())),
+        ];
+        if environment.variables.is_empty() {
+            rows.push(text(54, "No variables yet."));
+        }
+        for (index, variable) in environment.variables.iter().enumerate() {
+            let mut item = key.clone();
+            item.push(forms::Part::Index(index));
+            let name = forms::id(&item, "name");
+            let value = forms::id(&item, "value");
+            let remove = forms::id(&item, "remove");
+            self.actions.insert(ElementId(name), Op::EnvName(index));
+            self.actions.insert(ElementId(value), Op::EnvValue(index));
+            self.actions.insert(ElementId(remove), Op::EnvRemove(index));
+            rows.push(
+                Element::new(forms::id(&item, "row"), Widget::Panel)
+                    .class("app-row")
+                    .layout(Layout::new().flow(Flow::Row).align(Align::Center))
+                    .children(vec![
+                        input(name, &variable.name)?.layout(Layout::new().width(Length::Px(220.0))),
+                        text(forms::id(&item, "equals"), "="),
+                        input(value, &variable.value)?,
+                        small_button(remove, "Remove", ButtonVariant::Ghost),
+                    ]),
+            );
+        }
+        Ok(vec![
+            Element::new(55, Widget::Panel)
+                .class("settings-group")
+                .children(rows),
+        ])
     }
 
     fn event(&mut self, action: Action, id: ElementId) -> config::Result<bool> {
@@ -1221,6 +1324,41 @@ mod tests {
         assert_eq!(
             forms::get(&app.draft, &binding),
             Some(&Value::Array(vec!["output".into(), "clipboard".into()]))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn environment_page_edits_session_variables() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let env_file = dir.path().join("environment");
+        std::fs::write(&env_file, "# mine\nKEEP=1\nDROP=2\n")?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        app.page = PAGES.iter().position(|p| p.title == "Environment").unwrap();
+        app.render()?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        let list = path("environment");
+        let item = |index| {
+            let mut item = list.clone();
+            item.push(forms::Part::Index(index));
+            item
+        };
+        app.action(
+            Action::Activated(ElementId(forms::id(&item(1), "remove"))),
+            &mut ctx,
+        )?;
+        app.action(
+            Action::Activated(ElementId(forms::id(&list, "add"))),
+            &mut ctx,
+        )?;
+        for (role, text) in [("name", "GDK_SCALE"), ("value", "2")] {
+            let id = ElementId(forms::id(&item(1), role));
+            app.action(Action::TextChanged(id, text.into()), &mut ctx)?;
+        }
+        app.environment.as_mut().map_err(|e| e.clone())?.save()?;
+        assert_eq!(
+            std::fs::read_to_string(&env_file)?,
+            "# mine\nKEEP=1\nGDK_SCALE=2\n"
         );
         Ok(())
     }
