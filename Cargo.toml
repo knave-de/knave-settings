@@ -7,8 +7,8 @@ license = "MIT"
 [dependencies]
 knave-app = "0.0.2"
 knave-ui = "0.0.2"
-knave-config = { git = "https://github.com/knave-de/knave.git", rev = "42507cb726558ba53f15036d416af41a88d9624c" }
-knave-apps = { git = "https://github.com/knave-de/knave.git", rev = "42507cb726558ba53f15036d416af41a88d9624c" }
+knave-config = { git = "https://github.com/knave-de/knave.git", rev = "b1c0f5a28a08ce4e70b2ad40a1c7aaed2ce26268" }
+knave-apps = { git = "https://github.com/knave-de/knave.git", rev = "b1c0f5a28a08ce4e70b2ad40a1c7aaed2ce26268" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde_json = "1"
 tempfile = "3"
