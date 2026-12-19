@@ -1185,7 +1185,7 @@ dependencies = [
 [[package]]
 name = "knave-apps"
 version = "0.1.0"
-source = "git+https://github.com/knave-de/knave.git?rev=42507cb726558ba53f15036d416af41a88d9624c#42507cb726558ba53f15036d416af41a88d9624c"
+source = "git+https://github.com/knave-de/knave.git?rev=d3b19b4227392b67fd9fc95f43ab9e87a5ca38a5#d3b19b4227392b67fd9fc95f43ab9e87a5ca38a5"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1193,7 +1193,7 @@ dependencies = [
 [[package]]
 name = "knave-config"
 version = "0.1.0"
-source = "git+https://github.com/knave-de/knave.git?rev=42507cb726558ba53f15036d416af41a88d9624c#42507cb726558ba53f15036d416af41a88d9624c"
+source = "git+https://github.com/knave-de/knave.git?rev=d3b19b4227392b67fd9fc95f43ab9e87a5ca38a5#d3b19b4227392b67fd9fc95f43ab9e87a5ca38a5"
 dependencies = [
  "regex",
  "serde",
