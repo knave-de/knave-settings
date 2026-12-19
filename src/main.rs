@@ -130,13 +130,8 @@ const PAGES: &[Page] = &[
     },
     Page {
         title: "Accessibility",
-        fields: &[
-            "portal.reduced_motion",
-            "portal.high_contrast",
-            "portal.color_scheme",
-            "portal.accent_color",
-        ],
-        hint: "These preferences apply to supported apps. Reduced motion also affects workspace transitions.",
+        fields: &["portal.reduced_motion"],
+        hint: "Reduced motion applies to supported apps and workspace transitions. Theme, contrast, and accent follow Appearance.",
     },
     Page {
         title: "Quick settings",
@@ -1157,13 +1152,15 @@ impl DesktopTheme {
             .as_ref()
             .map(|d| d.config().appearance.clone())
             .unwrap_or_default();
-        let theme = match appearance.theme {
-            knave_config::Theme::Light => Theme::Light,
-            _ => Theme::Dark,
+        let theme = if appearance.effective_theme().is_light() {
+            Theme::Light
+        } else {
+            Theme::Dark
         };
-        let contrast = match appearance.contrast {
-            knave_config::ContrastPreference::Standard => Contrast::Standard,
-            knave_config::ContrastPreference::High => Contrast::High,
+        let contrast = if appearance.high_contrast() {
+            Contrast::High
+        } else {
+            Contrast::Standard
         };
         let chroma = match appearance.chroma {
             knave_config::ChromaPreference::FullColor => Chroma::FullColor,
@@ -1379,6 +1376,30 @@ mod tests {
             CliAction::PrintHelp
         );
         assert!(parse_args(&["--unknown".into()]).is_err());
+    }
+
+    #[test]
+    fn accessibility_page_only_exposes_reduced_motion() {
+        let accessibility = PAGES
+            .iter()
+            .find(|page| page.title == "Accessibility")
+            .expect("accessibility page");
+        assert_eq!(accessibility.fields, &["portal.reduced_motion"]);
+    }
+
+    #[test]
+    fn desktop_theme_uses_effective_appearance() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "[appearance.theme]\nmode = 'system'\ncontrast = 'high'\nchroma = 'monochrome'\n",
+        )?;
+        let (policy, _) = DesktopTheme(file).selected();
+        assert_eq!(policy.scheme, Theme::Dark);
+        assert_eq!(policy.contrast, Contrast::High);
+        assert_eq!(policy.chroma, Chroma::Monochrome);
+        Ok(())
     }
 
     #[test]

@@ -734,9 +734,6 @@ fn label(path: &[Part]) -> String {
         "shell.bar.clock.format" => "Clock format".into(),
         "shell.bar.workspaces.show" => "Show workspaces".into(),
         "portal.enabled" => "Enable desktop portal at login".into(),
-        "portal.color_scheme" => "App color scheme in System mode".into(),
-        "portal.accent_color" => "App accent (R, G, B from 0 to 1)".into(),
-        "portal.high_contrast" => "Request high contrast in apps".into(),
         "shell.bar.outputs" => "Show on displays".into(),
         "shell.bar.autohide" => "Automatically hide the bar".into(),
         "shell.bar.height" => "Height (24–64 px)".into(),
@@ -864,15 +861,6 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
             "date_time_12",
         ],
         "shell.bar.workspaces.show" => &["all", "occupied", "active_only"],
-        "portal.color_scheme" => {
-            return Some(
-                ["No preference", "Dark", "Light"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, name)| (name.into(), Some(Value::Integer(i as i64))))
-                    .collect(),
-            );
-        }
         "shell.wallpaper.fit" => &["cover", "contain", "stretch"],
         "compositor.focus_cycle_order" => {
             return Some(vec![
