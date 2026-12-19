@@ -193,6 +193,7 @@ pub struct Form<'a> {
     pub edits: &'a HashMap<Path, Edit>,
     pub expanded: &'a std::collections::HashSet<Path>,
     pub actions: &'a mut HashMap<ElementId, Op>,
+    pub devices: Option<&'a [String]>,
 }
 
 impl Form<'_> {
@@ -250,6 +251,11 @@ impl Form<'_> {
             }
         } else if key.ends_with(".workspace") && key.starts_with("compositor.window_rules.") {
             Some(workspace_options())
+        } else if key == "compositor.device.*.name"
+            && let Some(devices) = self.devices
+            && !devices.is_empty()
+        {
+            Some(device_choices(devices, value.and_then(Value::as_str)))
         } else {
             let mut options = choices(&key, optional.as_ref());
             if key == "compositor.gesture.bind.*.action" {
@@ -279,13 +285,24 @@ impl Form<'_> {
                 control,
                 Op::Choose(path.to_vec(), options.into_iter().map(|(_, v)| v).collect()),
             );
+            // knave-ui sizes a dropdown menu to its trigger, so long device names need the
+            // full row width instead of the grid's value column.
+            let row = if key == "compositor.device.*.name" {
+                stacked_row
+            } else {
+                row
+            };
             return Ok(row(
                 path,
                 name,
                 Element::new(
                     control,
                     Widget::Dropdown {
-                        label: value.and_then(Value::as_str).unwrap_or("Choose").into(),
+                        label: value
+                            .and_then(Value::as_str)
+                            .filter(|label| !label.is_empty())
+                            .unwrap_or("Choose")
+                            .into(),
                         items,
                         selected: selected.map(|i| i as u64),
                     },
@@ -722,6 +739,16 @@ pub fn row(path: &[Part], label: &str, control: Element) -> Element {
         ])
 }
 
+fn stacked_row(path: &[Part], label: &str, control: Element) -> Element {
+    Element::new(id(path, "row"), Widget::Panel)
+        .class("settings-row")
+        .layout(Layout::new().gap(4.0))
+        .children(vec![
+            Element::new(id(path, "label"), Widget::Text(label.into())).class("settings-label"),
+            control,
+        ])
+}
+
 fn label(path: &[Part]) -> String {
     let key = schema_key(path);
     match key.as_str() {
@@ -837,6 +864,20 @@ fn screenshot_args(draft: &Value, path: &[Part]) -> bool {
         .and_then(|v| v.get("dispatch"))
         .and_then(Value::as_str)
         == Some("screenshot")
+}
+
+/// Keeps a configured name that is not connected, such as a `*` pattern, selectable.
+fn device_choices(devices: &[String], current: Option<&str>) -> Vec<(String, Option<Value>)> {
+    let current = current.filter(|name| !name.is_empty() && !devices.iter().any(|d| d == name));
+    current
+        .map(|name| (format!("{name} (not connected)"), Some(name.into())))
+        .into_iter()
+        .chain(
+            devices
+                .iter()
+                .map(|name| (name.clone(), Some(name.as_str().into()))),
+        )
+        .collect()
 }
 
 fn string_choices(items: &[(&str, &str)]) -> Vec<(String, Option<Value>)> {

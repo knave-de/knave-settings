@@ -28,7 +28,6 @@ const BROWSER_UP: u64 = 8;
 const BROWSER_CANCEL: u64 = 9;
 const POLICY_INPUT: u64 = 10;
 const POLICY_ADD: u64 = 11;
-const REFRESH_DEVICES: u64 = 12;
 const SESSION_OPTIONS: u64 = 17;
 const NAV: u64 = 100;
 const WINDOW_TAB: u64 = 150;
@@ -92,7 +91,7 @@ const PAGES: &[Page] = &[
     Page {
         title: "Input & devices",
         fields: &["compositor.input", "compositor.device"],
-        hint: "Device names support * and ?. Later matching overrides take precedence.",
+        hint: "Choose a device for each override. Later matching overrides take precedence.",
     },
     Page {
         title: "Keyboard",
@@ -238,7 +237,8 @@ struct Settings {
     import: Option<wallpaper::Import>,
     preview: Option<(String, Result<UiImage, String>)>,
     app_id: String,
-    devices: Option<String>,
+    /// Names reported by `knave devices`; `None` when detection failed.
+    devices: Option<Vec<String>>,
     catalog: knave_apps::Catalog,
     picker: Option<apps::Picker>,
     window_tab: usize,
@@ -378,24 +378,23 @@ impl Settings {
     }
 
     fn device_names(&mut self) {
-        self.devices = Some(match Command::new("knave").arg("devices").output() {
-            Ok(output) if output.status.success() => {
-                let names = serde_json::from_slice::<serde_json::Value>(&output.stdout)
-                    .ok()
-                    .and_then(|value| value.get("payload")?.as_array().cloned())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|entry| entry.get("name")?.as_str().map(str::to_owned))
-                    .collect::<Vec<_>>();
-                if names.is_empty() {
-                    "No input devices reported.".into()
-                } else {
-                    names.join(" · ")
+        self.devices = Command::new("knave")
+            .arg("devices")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| {
+                let value = serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?;
+                let mut names = Vec::new();
+                for entry in value.get("payload")?.as_array()? {
+                    if let Some(name) = entry.get("name").and_then(|name| name.as_str())
+                        && !names.iter().any(|known| known == name)
+                    {
+                        names.push(name.to_owned());
+                    }
                 }
-            }
-            _ => "Input devices are unavailable. You can still enter a device name or pattern."
-                .into(),
-        });
+                Some(names)
+            });
     }
 
     fn open_path(&mut self, path: PathBuf) -> config::Result<()> {
@@ -535,14 +534,14 @@ impl Settings {
                 content.extend(self.environment_view()?);
             }
             if page.title == "Input & devices" {
-                if let Some(names) = &self.devices {
-                    content.push(text(31, names));
+                match self.devices.as_deref() {
+                    None => content.push(text(
+                        31,
+                        "Input devices are unavailable. Enter a device name; * and ? match patterns.",
+                    )),
+                    Some([]) => content.push(text(31, "No input devices reported.")),
+                    Some(_) => {}
                 }
-                content.push(Element::action_button(
-                    REFRESH_DEVICES,
-                    "Detect input devices",
-                    ButtonVariant::Secondary,
-                ));
             }
             let mut fields = page.fields;
             if page.title == "Status bar" {
@@ -600,6 +599,7 @@ impl Settings {
                 edits: &self.edits,
                 expanded: &self.expanded,
                 actions: &mut self.actions,
+                devices: self.devices.as_deref(),
             };
             content.extend(form.fields(fields)?);
             if page.title == "Notifications" {
@@ -993,7 +993,6 @@ impl Settings {
                 self.expanded.insert(policy);
                 self.app_id.clear();
             }
-            REFRESH_DEVICES => self.device_names(),
             apps::CANCEL => self.picker = None,
             SESSION_OPTIONS => self.session_options = !self.session_options,
             number if (WINDOW_TAB..WINDOW_TAB + WINDOW_TABS.len() as u64).contains(&number) => {
@@ -1029,6 +1028,9 @@ impl Settings {
                 self.page = (number - NAV) as usize;
                 self.browser = None;
                 self.picker = None;
+                if PAGES[self.page].title == "Input & devices" {
+                    self.device_names();
+                }
             }
             number if number >= BROWSER_ENTRY => {
                 if let Some(entry) = self
@@ -1100,11 +1102,13 @@ fn tabs(id: u64, base: u64, columns: usize, tabs: &[(&str, &[&str])], selected: 
 }
 
 fn small_button(id: u64, label: &str, variant: ButtonVariant) -> Element {
-    Element::action_button(id, label, variant).layout(Layout::new().width(Length::Px(92.0)))
+    Element::action_button(id, label, variant)
+        .layout(Layout::new().width(Length::Auto).min_width(92.0))
 }
 
 fn footer_button(id: u64, label: &str, variant: ButtonVariant) -> Element {
-    Element::action_button(id, label, variant).layout(Layout::new().width(Length::Px(148.0)))
+    Element::action_button(id, label, variant)
+        .layout(Layout::new().width(Length::Auto).min_width(148.0))
 }
 
 fn input(id: u64, value: &str) -> Result<Element, UiError> {
@@ -1324,6 +1328,41 @@ mod tests {
         assert_eq!(
             forms::get(&app.draft, &binding),
             Some(&Value::Array(vec!["output".into(), "clipboard".into()]))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn device_name_is_chosen_from_detected_devices() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[[compositor.device]]\nname = '*Touchpad'\n")?;
+        let mut app = Settings::new(file)?;
+        app.page = PAGES
+            .iter()
+            .position(|p| p.title == "Input & devices")
+            .unwrap();
+        app.devices = Some(vec!["Mouse".into(), "Keyboard".into()]);
+        app.render()?;
+        let mut name = path("compositor.device");
+        name.push(forms::Part::Index(0));
+        app.expanded.insert(name.clone());
+        app.render()?;
+        name.push(forms::Part::Key("name".into()));
+        let id = ElementId(forms::id(&name, "control"));
+        let Some(Op::Choose(_, choices)) = app.actions.get(&id) else {
+            panic!("expected a device dropdown")
+        };
+        let names: Vec<_> = choices
+            .iter()
+            .map(|v| v.as_ref().and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, [Some("*Touchpad"), Some("Mouse"), Some("Keyboard")]);
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        app.action(Action::Selected(id, 2), &mut ctx)?;
+        assert_eq!(
+            forms::get(&app.draft, &name),
+            Some(&Value::from("Keyboard"))
         );
         Ok(())
     }
