@@ -66,7 +66,76 @@ pub fn valid_capture(mode: Option<&str>, destination: Option<&str>) -> bool {
         && matches!(destination, Some("save" | "clipboard"))
 }
 
+/// Knave looks keys up by XKB name, so rewrite typed symbols such as `\\`.
+fn normalize_keys(keys: &str) -> String {
+    let trimmed = keys.trim();
+    // `+` separates keys, so it is only a key itself at the end: `MOD++`.
+    let (keys, plus) = match trimmed.strip_suffix('+').map(str::trim_end) {
+        Some("") => return "plus".into(),
+        Some(rest) if rest.ends_with('+') => (rest, true),
+        _ => (keys, false),
+    };
+    let mut normalized = keys
+        .split('+')
+        .map(|token| symbol_name(token.trim()).unwrap_or(token))
+        .collect::<Vec<_>>()
+        .join("+");
+    if plus {
+        normalized.push_str("plus");
+    }
+    normalized
+}
+
+fn symbol_name(symbol: &str) -> Option<&'static str> {
+    Some(match symbol {
+        "!" => "exclam",
+        "\"" => "quotedbl",
+        "#" => "numbersign",
+        "$" => "dollar",
+        "%" => "percent",
+        "&" => "ampersand",
+        "'" => "apostrophe",
+        "(" => "parenleft",
+        ")" => "parenright",
+        "*" => "asterisk",
+        "," => "comma",
+        "-" => "minus",
+        "." => "period",
+        "/" => "slash",
+        ":" => "colon",
+        ";" => "semicolon",
+        "<" => "less",
+        "=" => "equal",
+        ">" => "greater",
+        "?" => "question",
+        "@" => "at",
+        "[" => "bracketleft",
+        "\\" => "backslash",
+        "]" => "bracketright",
+        "^" => "asciicircum",
+        "_" => "underscore",
+        "`" => "grave",
+        "{" => "braceleft",
+        "|" => "bar",
+        "}" => "braceright",
+        _ => return None,
+    })
+}
+
 pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
+    let mut draft = draft.clone();
+    if let Some(bindings) = draft
+        .get_mut("compositor")
+        .and_then(|compositor| compositor.get_mut("bind"))
+        .and_then(Value::as_array_mut)
+    {
+        for binding in bindings {
+            if let Some(Value::String(keys)) = binding.get_mut("keys") {
+                *keys = normalize_keys(keys);
+            }
+        }
+    }
+    let draft = &draft;
     // Match knave-config's private writer lock across atomic file replacements.
     let user_path = path;
     let target = match fs::canonicalize(path) {
@@ -111,6 +180,15 @@ pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
                 && !matches!(binding.args.as_slice(),[mode,dest] if valid_capture(Some(mode),Some(dest)))
             {
                 return Err("Screenshot needs a capture mode (region, output or window) and a destination (save or clipboard).".into());
+            }
+            if matches!(binding.dispatch.as_str(), "workspace" | "move-to-workspace")
+                && !matches!(binding.args.as_slice(), [number] if number.parse::<usize>().is_ok_and(|number| number > 0))
+            {
+                return Err(format!(
+                    "Shortcut {} needs one argument: a workspace number of 1 or more.",
+                    binding.keys
+                )
+                .into());
             }
             if binding.keys.trim().is_empty()
                 || binding.dispatch.trim().is_empty()
@@ -362,6 +440,54 @@ mod tests {
             draft["compositor"]["bind"] = Value::Array(vec![entry]);
             assert!(save(&file, &base, &draft).is_err());
             assert!(!file.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shortcut_symbols_are_saved_as_key_names() -> Result<()> {
+        for (typed, saved) in [
+            ("mod+shift+\\", "mod+shift+backslash"),
+            ("MOD + /", "MOD +slash"),
+            ("MOD++", "MOD+plus"),
+            ("+", "plus"),
+            ("MOD", "MOD"),
+            ("MOD+", "MOD+"),
+            ("MOD+Q", "MOD+Q"),
+        ] {
+            assert_eq!(normalize_keys(typed), saved);
+        }
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        // An already saved symbol is repaired by the next save.
+        fs::write(
+            &file,
+            "[[compositor.bind]]\nkeys = 'mod+shift+\\'\ndispatch = 'workspace'\nargs = ['2']\n",
+        )?;
+        let base = load(&file)?;
+        let saved = save(&file, &base, &base)?;
+        assert_eq!(
+            saved["compositor"]["bind"][0]["keys"].as_str(),
+            Some("mod+shift+backslash")
+        );
+        assert_eq!(load(&file)?, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_workspace_shortcut_is_not_written() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        let base = load(&file)?;
+        for dispatch in ["workspace", "move-to-workspace"] {
+            for args in ["[]", "['']", "['0']", "['x']", "['1','2']"] {
+                let mut draft = base.clone();
+                let entry: Value =
+                    toml::from_str(&format!("keys='F9'\ndispatch='{dispatch}'\nargs={args}"))?;
+                draft["compositor"]["bind"] = Value::Array(vec![entry]);
+                assert!(save(&file, &base, &draft).is_err());
+                assert!(!file.exists());
+            }
         }
         Ok(())
     }
