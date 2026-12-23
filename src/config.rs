@@ -1,7 +1,9 @@
 use std::{
+    ffi::OsStr,
     fs,
     io::{self, Write},
     path::Path,
+    process::Command,
 };
 
 use knave_config::{Config, ConfigDocument};
@@ -122,7 +124,38 @@ fn symbol_name(symbol: &str) -> Option<&'static str> {
     })
 }
 
-pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
+/// Ask the installed Knave whether it can start and reload with a file.
+pub fn knave_check(path: &Path) -> Result<()> {
+    check_with("knave", path)
+}
+
+fn check_with(program: impl AsRef<OsStr>, path: &Path) -> Result<()> {
+    let output = Command::new(program)
+        .args(["config", "check"])
+        .env("KNAVE_CONFIG", path)
+        .output()
+        .map_err(|error| format!("Not saved. Could not run knave config check: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    let error = error.trim();
+    let detail = error.strip_prefix("knave: ").unwrap_or(error);
+    Err(if detail.is_empty() {
+        format!("Not saved. knave config check failed: {}", output.status)
+    } else {
+        format!("Not saved. {detail}")
+    }
+    .into())
+}
+
+/// Writes the draft only if `check` accepts a file holding the merged result.
+pub fn save(
+    path: &Path,
+    baseline: &Value,
+    draft: &Value,
+    check: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Value> {
     let mut draft = draft.clone();
     if let Some(bindings) = draft
         .get_mut("compositor")
@@ -201,6 +234,20 @@ pub fn save(path: &Path, baseline: &Value, draft: &Value) -> Result<Value> {
             }
         }
     }
+    // Knave resolves the environment file relative to the configuration, so the
+    // checked copy sits beside it. KNAVE_CONFIG disables system layers, so the
+    // copy holds the already merged settings.
+    let beside = user_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut proposed = tempfile::Builder::new()
+        .prefix(".knave-settings-check-")
+        .suffix(".toml")
+        .tempfile_in(beside)?;
+    proposed.write_all(candidate.effective_source().as_bytes())?;
+    check(proposed.path())?;
+    drop(proposed);
     if updated != source {
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         if let Ok(metadata) = fs::metadata(path) {
@@ -352,6 +399,49 @@ mod tests {
     use super::*;
     use crate::forms::{path, set};
 
+    fn accept(_: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    #[test]
+    fn settings_knave_rejects_are_not_written() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        let original = "[compositor]\nidle_lock_seconds = 60\n";
+        fs::write(&file, original)?;
+        let base = load(&file)?;
+        let mut draft = base.clone();
+        draft["compositor"]["idle_lock_seconds"] = 90.into();
+
+        // Stands in for knave: rejects the proposed value, read from the copy.
+        let knave = tempfile::tempdir()?;
+        let program = knave.path().join("knave");
+        fs::write(
+            &program,
+            "#!/bin/sh\n[ \"$1 $2\" = 'config check' ] || exit 2\nif grep -q 'idle_lock_seconds = 90' \"$KNAVE_CONFIG\"; then echo 'knave: rejected' >&2; exit 1; fi\n",
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let check = |path: &Path| {
+            assert_eq!(path.parent(), file.parent());
+            check_with(&program, path)
+        };
+        let error = save(&file, &base, &draft, check).unwrap_err();
+        assert_eq!(error.to_string(), "Not saved. rejected");
+        assert_eq!(fs::read_to_string(&file)?, original);
+
+        // Without a working knave nothing can be verified, so nothing is saved.
+        let missing = knave.path().join("missing");
+        assert!(save(&file, &base, &draft, |path| check_with(&missing, path)).is_err());
+        assert_eq!(fs::read_to_string(&file)?, original);
+
+        draft["compositor"]["idle_lock_seconds"] = 120.into();
+        save(&file, &base, &draft, check)?;
+        assert_eq!(load(&file)?, draft);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
     #[test]
     fn blank_custom_theme_uses_knaves_builtin_theme() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -363,7 +453,7 @@ mod tests {
         let baseline = load(&file)?;
         let mut draft = baseline.clone();
         set(&mut draft, &path("appearance.theme.theme"), None);
-        let saved = save(&file, &baseline, &draft)?;
+        let saved = save(&file, &baseline, &draft, accept)?;
         assert!(crate::forms::get(&saved, &path("appearance.theme.theme")).is_none());
         let typed: Config = saved.try_into()?;
         assert_eq!(typed.appearance.theme_name, "knave");
@@ -387,7 +477,7 @@ mod tests {
             &file,
             format!("{source}\n[portal]\nreduced_motion = true # external\n"),
         )?;
-        save(&file, &baseline, &draft)?;
+        save(&file, &baseline, &draft, accept)?;
         let saved = fs::read_to_string(&file)?;
         assert!(saved.contains("# retained"));
         assert!(saved.contains("reduced_motion = true # external"));
@@ -411,11 +501,11 @@ mod tests {
 
         let external = original.replace("/original.png", "/external.png");
         fs::write(&file, &external)?;
-        assert!(save(&file, &baseline, &draft).is_err());
+        assert!(save(&file, &baseline, &draft, accept).is_err());
         assert_eq!(fs::read_to_string(&file)?, external);
 
         fs::write(&file, original)?;
-        let saved = save(&file, &baseline, &draft)?;
+        let saved = save(&file, &baseline, &draft, accept)?;
         let typed: Config = saved.try_into()?;
         assert!(typed.shell.wallpaper.image.is_none());
         assert!(typed.notifications.app.is_empty());
@@ -438,7 +528,7 @@ mod tests {
             let entry: Value =
                 toml::from_str(&format!("keys='F9'\ndispatch='screenshot'\nargs={args}"))?;
             draft["compositor"]["bind"] = Value::Array(vec![entry]);
-            assert!(save(&file, &base, &draft).is_err());
+            assert!(save(&file, &base, &draft, accept).is_err());
             assert!(!file.exists());
         }
         Ok(())
@@ -465,7 +555,7 @@ mod tests {
             "[[compositor.bind]]\nkeys = 'mod+shift+\\'\ndispatch = 'workspace'\nargs = ['2']\n",
         )?;
         let base = load(&file)?;
-        let saved = save(&file, &base, &base)?;
+        let saved = save(&file, &base, &base, accept)?;
         assert_eq!(
             saved["compositor"]["bind"][0]["keys"].as_str(),
             Some("mod+shift+backslash")
@@ -485,7 +575,7 @@ mod tests {
                 let entry: Value =
                     toml::from_str(&format!("keys='F9'\ndispatch='{dispatch}'\nargs={args}"))?;
                 draft["compositor"]["bind"] = Value::Array(vec![entry]);
-                assert!(save(&file, &base, &draft).is_err());
+                assert!(save(&file, &base, &draft, accept).is_err());
                 assert!(!file.exists());
             }
         }
@@ -521,13 +611,13 @@ mod tests {
             draft["compositor"]["gesture"]["bind"][0]["action"].as_str(),
             Some("overview")
         );
-        save(&file, &base, &draft)?;
+        save(&file, &base, &draft, accept)?;
         assert!(file.is_symlink());
         assert!(fs::read_to_string(target)?.contains("# keep me"));
         assert_eq!(load(&file)?, draft);
         let mut invalid = draft.clone();
         invalid["shell"]["bar"]["height"] = 65.into();
-        assert!(save(&file, &draft, &invalid).is_err());
+        assert!(save(&file, &draft, &invalid, accept).is_err());
         assert_eq!(load(&file)?, draft);
         Ok(())
     }
