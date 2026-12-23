@@ -65,8 +65,12 @@ const PAGES: &[Page] = &[
     },
     Page {
         title: "Display",
-        fields: &["shell.wallpaper.fit", "compositor.scale"],
-        hint: "",
+        fields: &[
+            "shell.wallpaper.fit",
+            "compositor.scale",
+            "compositor.output",
+        ],
+        hint: "Use Display overrides to configure mode, VRR, rotation, scale, position, or workspace policy per connector (e.g. DP-1, eDP-1). Mode, VRR, and workspace rules also accept * and ? wildcards.",
     },
     Page {
         title: "Status bar",
@@ -81,7 +85,7 @@ const PAGES: &[Page] = &[
     Page {
         title: "Workspaces",
         fields: &["compositor.workspace"],
-        hint: "",
+        hint: "Independent gives each monitor its own workspaces. Synchronized switches monitors together. Globally unique assigns explicit workspace IDs per monitor under Display.",
     },
     Page {
         title: "Window rules",
@@ -146,6 +150,11 @@ const PAGES: &[Page] = &[
         title: "Environment",
         fields: &[],
         hint: "Variables for apps started by Knave. They add to or replace Knave's Wayland defaults. Restart running apps to pick up changes.",
+    },
+    Page {
+        title: "Updates",
+        fields: &["updates"],
+        hint: "Checks periodically for newer Knave releases and notifies once per version. The release channel comes from the install record.",
     },
 ];
 
@@ -765,6 +774,16 @@ impl Settings {
             (Action::Toggled(_, checked), Op::Toggle(path)) => {
                 set(&mut self.draft, &path, Some(Value::Boolean(checked)))
             }
+            (Action::Toggled(_, checked), Op::ToggleTable(path, default_table)) => {
+                if checked {
+                    set(&mut self.draft, &path, Some(default_table));
+                    self.expanded.insert(path);
+                } else {
+                    self.edits.retain(|key, _| !key.starts_with(&path));
+                    self.expanded.retain(|key| !key.starts_with(&path));
+                    set(&mut self.draft, &path, None);
+                }
+            }
             (Action::Selected(_, index), Op::AddBarItem(group, values)) => {
                 if let Some(value) = values.get(index as usize) {
                     forms::place_bar_item(&mut self.draft, &group, value)?;
@@ -803,20 +822,37 @@ impl Settings {
                     new.push(forms::Part::Index(items.len()));
                     self.expanded.insert(new);
                     items.push(value);
+                } else {
+                    let mut new = path.clone();
+                    new.push(forms::Part::Index(0));
+                    self.expanded.insert(new);
+                    set(&mut self.draft, &path, Some(Value::Array(vec![value])));
                 }
             }
             (Action::Activated(_), Op::Remove(path)) => {
-                if let Some((forms::Part::Index(removed), list)) = path.split_last() {
-                    self.remap_list_state(list, |index| match index.cmp(removed) {
-                        std::cmp::Ordering::Equal => None,
-                        std::cmp::Ordering::Greater => Some(index - 1),
-                        std::cmp::Ordering::Less => Some(index),
-                    });
-                } else {
-                    self.edits.retain(|key, _| !key.starts_with(&path));
-                    self.expanded.retain(|key| !key.starts_with(&path));
-                }
+                let empty_parent =
+                    if let Some((forms::Part::Index(removed), list)) = path.split_last() {
+                        let list = list.to_vec();
+                        self.remap_list_state(&list, |index| match index.cmp(removed) {
+                            std::cmp::Ordering::Equal => None,
+                            std::cmp::Ordering::Greater => Some(index - 1),
+                            std::cmp::Ordering::Less => Some(index),
+                        });
+                        Some(list)
+                    } else {
+                        self.edits.retain(|key, _| !key.starts_with(&path));
+                        self.expanded.retain(|key| !key.starts_with(&path));
+                        None
+                    };
                 set(&mut self.draft, &path, None);
+                if let Some(list) = empty_parent
+                    && forms::is_optional_list(&list)
+                    && get(&self.draft, &list)
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                {
+                    set(&mut self.draft, &list, None);
+                }
             }
             (Action::Activated(_), Op::Move(path, from, to)) => {
                 if let Some(items) = get_mut(&mut self.draft, &path).and_then(Value::as_array_mut) {
@@ -1438,6 +1474,214 @@ mod tests {
         assert_eq!(policy.scheme, Theme::Dark);
         assert_eq!(policy.contrast, Contrast::High);
         assert_eq!(policy.chroma, Chroma::Monochrome);
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_mode_and_display_controls_work() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        let mut app = Settings::new(file.clone())?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+
+        // Display page: add first override even when `compositor.output.display` is omitted.
+        app.page = PAGES.iter().position(|p| p.title == "Display").unwrap();
+        app.render()?;
+        let displays = path("compositor.output.display");
+        app.action(
+            Action::Activated(ElementId(forms::id(&displays, "add"))),
+            &mut ctx,
+        )?;
+        let mut display = displays.clone();
+        display.push(forms::Part::Index(0));
+        let field = |name: &str| {
+            let mut p = display.clone();
+            p.push(forms::Part::Key(name.into()));
+            p
+        };
+        app.action(
+            Action::TextChanged(
+                ElementId(forms::id(&field("name"), "control")),
+                "DP-1".into(),
+            ),
+            &mut ctx,
+        )?;
+        app.action(
+            Action::TextChanged(
+                ElementId(forms::id(&field("mode"), "control")),
+                "2560x1440@144".into(),
+            ),
+            &mut ctx,
+        )?;
+        app.action(
+            Action::TextChanged(
+                ElementId(forms::id(&field("position"), "control")),
+                "1920, 0".into(),
+            ),
+            &mut ctx,
+        )?;
+        app.action(
+            Action::Toggled(ElementId(forms::id(&field("workspaces"), "control")), true),
+            &mut ctx,
+        )?;
+
+        // Workspaces page: switch mode to globally_unique.
+        app.page = PAGES.iter().position(|p| p.title == "Workspaces").unwrap();
+        app.render()?;
+        let mode_path = path("compositor.workspace.mode");
+        let mode_id = ElementId(forms::id(&mode_path, "control"));
+        let Some(Op::Choose(_, mode_choices)) = app.actions.get(&mode_id) else {
+            panic!("expected workspace mode dropdown")
+        };
+        let unique_index = mode_choices
+            .iter()
+            .position(|v| v.as_ref().and_then(Value::as_str) == Some("globally_unique"))
+            .unwrap();
+        app.action(Action::Selected(mode_id, unique_index as _), &mut ctx)?;
+
+        // Display page now exposes workspace IDs for globally_unique mode.
+        app.page = PAGES.iter().position(|p| p.title == "Display").unwrap();
+        app.render()?;
+        let mut ws_count = field("workspaces");
+        ws_count.push(forms::Part::Key("count".into()));
+        let mut ws_ids = field("workspaces");
+        ws_ids.push(forms::Part::Key("ids".into()));
+        let ids_id = ElementId(forms::id(&ws_ids, "control"));
+        assert!(app.actions.contains_key(&ids_id));
+        app.action(
+            Action::TextChanged(ElementId(forms::id(&ws_count, "control")), "2".into()),
+            &mut ctx,
+        )?;
+        app.action(Action::TextChanged(ids_id, "2, 4".into()), &mut ctx)?;
+
+        // Flush and verify saved config.
+        app.flush_edits().map_err(|e| e.to_string())?;
+        config::save(&file, &app.baseline, &app.draft, |_| Ok(())).map_err(|e| e.to_string())?;
+        let saved = config::load(&file).map_err(|e| e.to_string())?;
+        let typed: Config = saved.try_into()?;
+        assert_eq!(
+            typed.compositor.workspace.mode,
+            knave_config::WorkspaceMode::GloballyUnique
+        );
+        let rule = &typed.compositor.output.display[0];
+        assert_eq!(rule.name, "DP-1");
+        assert_eq!(rule.mode.as_deref(), Some("2560x1440@144"));
+        assert_eq!(rule.position, Some([1920, 0]));
+        assert_eq!(rule.workspaces.as_ref().unwrap().ids, vec![2, 4]);
+
+        // Removing the last display override drops the optional array cleanly.
+        app.load();
+        app.page = PAGES.iter().position(|p| p.title == "Display").unwrap();
+        app.render()?;
+        app.action(
+            Action::Activated(ElementId(forms::id(&display, "remove"))),
+            &mut ctx,
+        )?;
+        assert!(forms::get(&app.draft, &displays).is_none());
+
+        // Invalid position and workspace IDs fail cleanly during flush.
+        app.edits.insert(
+            field("position"),
+            forms::Edit {
+                text: "200000, 0".into(),
+                kind: forms::FieldKind::Position,
+                optional: true,
+            },
+        );
+        assert!(app.flush_edits().is_err());
+        app.edits.clear();
+        app.edits.insert(
+            ws_ids,
+            forms::Edit {
+                text: "0, 2".into(),
+                kind: forms::FieldKind::WorkspaceIds,
+                optional: true,
+            },
+        );
+        assert!(app.flush_edits().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn synchronized_mode_hides_new_display_workspace_toggle_and_allows_ten_rule_workspaces()
+    -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "[compositor.workspace]\nmode = 'synchronized'\npredefined = 2\n\n[[compositor.output.display]]\nname = 'DP-1'\n\n[[compositor.window_rules.application]]\napp_id = 'org.example.App'\n",
+        )?;
+        let mut app = Settings::new(file)?;
+        app.page = PAGES.iter().position(|p| p.title == "Display").unwrap();
+        let mut display = path("compositor.output.display");
+        display.push(forms::Part::Index(0));
+        app.expanded.insert(display.clone());
+        app.render()?;
+        display.push(forms::Part::Key("workspaces".into()));
+        assert!(
+            !app.actions
+                .contains_key(&ElementId(forms::id(&display, "control")))
+        );
+
+        app.page = PAGES
+            .iter()
+            .position(|p| p.title == "Window rules")
+            .unwrap();
+        let mut rule = path("compositor.window_rules.application");
+        rule.push(forms::Part::Index(0));
+        app.expanded.insert(rule.clone());
+        app.render()?;
+        rule.push(forms::Part::Key("workspace".into()));
+        let Some(Op::Choose(_, choices)) = app.actions.get(&ElementId(forms::id(&rule, "control")))
+        else {
+            panic!("expected workspace dropdown")
+        };
+        assert_eq!(choices.len(), 11);
+        Ok(())
+    }
+
+    #[test]
+    fn shortcuts_include_monitor_dispatches_and_updates_page_toggles() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+
+        app.page = PAGES.iter().position(|p| p.title == "Shortcuts").unwrap();
+        app.render()?;
+        let mut binding = path("compositor.bind");
+        app.action(
+            Action::Activated(ElementId(forms::id(&binding, "add"))),
+            &mut ctx,
+        )?;
+        binding.push(forms::Part::Index(0));
+        binding.push(forms::Part::Key("dispatch".into()));
+        let Some(Op::Choose(_, choices)) =
+            app.actions.get(&ElementId(forms::id(&binding, "control")))
+        else {
+            panic!("expected dispatch dropdown")
+        };
+        for action in [
+            "focus-next-monitor",
+            "focus-previous-monitor",
+            "move-to-next-monitor",
+            "move-to-previous-monitor",
+        ] {
+            assert!(
+                choices
+                    .iter()
+                    .any(|v| v.as_ref().and_then(Value::as_str) == Some(action)),
+                "missing dispatch {action}"
+            );
+        }
+
+        app.page = PAGES.iter().position(|p| p.title == "Updates").unwrap();
+        app.render()?;
+        let check = ElementId(forms::id(&path("updates.check"), "control"));
+        app.action(Action::Toggled(check, false), &mut ctx)?;
+        assert_eq!(
+            forms::get(&app.draft, &path("updates.check")),
+            Some(&Value::Boolean(false))
+        );
         Ok(())
     }
 
