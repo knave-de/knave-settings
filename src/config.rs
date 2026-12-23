@@ -621,4 +621,118 @@ mod tests {
         assert_eq!(load(&file)?, draft);
         Ok(())
     }
+
+    #[test]
+    fn workspace_mode_and_output_display_round_trip_and_validate() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        let original = r#"# keep comment
+[compositor.workspace]
+mode = "globally_unique"
+predefined = 2
+
+[compositor.output]
+layout = "horizontal"
+future = true
+
+[[compositor.output.display]]
+name = "DP-1"
+mode = "2560x1440@144"
+vrr = "fullscreen"
+transform = "90"
+scale = 1.5
+position = [1920, 0]
+workspaces = { count = 3, dynamic = false, ids = [2, 4, 6] }
+"#;
+        fs::write(&file, original)?;
+        let base = load(&file)?;
+        let mut draft = base.clone();
+        draft["compositor"]["output"]["layout"] = "vertical".into();
+        draft["compositor"]["output"]["mirror"] = false.into();
+        draft["compositor"]["output"]["display"][0]["position"] =
+            Value::Array(vec![0.into(), (-1080).into()]);
+        draft["compositor"]["output"]["display"][0]["workspaces"]["ids"] =
+            Value::Array(vec![2.into(), 5.into(), 8.into()]);
+        let saved = save(&file, &base, &draft, accept)?;
+        let text = fs::read_to_string(&file)?;
+        assert!(text.contains("# keep comment"));
+        assert!(text.contains("future = true"));
+        let typed: Config = saved.clone().try_into()?;
+        assert_eq!(
+            typed.compositor.workspace.mode,
+            knave_config::WorkspaceMode::GloballyUnique
+        );
+        assert_eq!(
+            typed.compositor.output.layout,
+            knave_config::OutputLayout::Vertical
+        );
+        let display = &typed.compositor.output.display[0];
+        assert_eq!(display.position, Some([0, -1080]));
+        assert_eq!(display.workspaces.as_ref().unwrap().ids, vec![2, 5, 8]);
+
+        // Switching to independent while explicit IDs remain must be rejected without writing.
+        let mut invalid_mode = saved.clone();
+        invalid_mode["compositor"]["workspace"]["mode"] = "independent".into();
+        assert!(save(&file, &saved, &invalid_mode, accept).is_err());
+
+        // Invalid display fields must be rejected without writing.
+        for mutate in [
+            |d: &mut Value| d["compositor"]["output"]["display"][0]["name"] = "".into(),
+            |d: &mut Value| d["compositor"]["output"]["display"][0]["mode"] = "bad".into(),
+            |d: &mut Value| d["compositor"]["output"]["display"][0]["scale"] = 5.0.into(),
+            |d: &mut Value| {
+                d["compositor"]["output"]["display"][0]["position"] =
+                    Value::Array(vec![200_000.into(), 0.into()])
+            },
+            |d: &mut Value| {
+                d["compositor"]["output"]["display"][0]["workspaces"]["ids"] =
+                    Value::Array(vec![2.into(), 2.into()])
+            },
+        ] {
+            let mut bad = saved.clone();
+            mutate(&mut bad);
+            assert!(save(&file, &saved, &bad, accept).is_err());
+        }
+        assert_eq!(fs::read_to_string(&file)?, text);
+
+        // Removing workspaces and switching to independent succeeds cleanly.
+        let mut independent = saved.clone();
+        independent["compositor"]["workspace"]["mode"] = "independent".into();
+        set(
+            &mut independent,
+            &path("compositor.output.display")
+                .into_iter()
+                .chain([
+                    crate::forms::Part::Index(0),
+                    crate::forms::Part::Key("workspaces".into()),
+                ])
+                .collect::<Vec<_>>(),
+            None,
+        );
+        let saved = save(&file, &saved, &independent, accept)?;
+        let typed: Config = saved.try_into()?;
+        assert_eq!(
+            typed.compositor.workspace.mode,
+            knave_config::WorkspaceMode::Independent
+        );
+        assert!(typed.compositor.output.display[0].workspaces.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn updates_check_round_trips_and_preserves_unknown_keys() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        fs::write(&file, "[updates]\nfuture = 1 # keep\n")?;
+        let base = load(&file)?;
+        assert_eq!(base["updates"]["check"].as_bool(), Some(true));
+        let mut draft = base.clone();
+        draft["updates"]["check"] = false.into();
+        let saved = save(&file, &base, &draft, accept)?;
+        let text = fs::read_to_string(&file)?;
+        assert!(text.contains("future = 1 # keep"));
+        let typed: Config = saved.try_into()?;
+        assert!(!typed.updates.check);
+        Ok(())
+    }
 }

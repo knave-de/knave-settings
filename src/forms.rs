@@ -113,14 +113,22 @@ pub fn title(text: &str) -> String {
     result
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldKind {
+    Value(Value),
+    Position,
+    WorkspaceIds,
+}
+
 #[derive(Clone)]
 pub enum Op {
     Pick(crate::apps::List, Option<Path>),
     Toggle(Path),
+    ToggleTable(Path, Value),
     AddBarItem(String, Vec<Value>),
     BarSection(Value),
     Choose(Path, Vec<Option<Value>>),
-    Edit(Path, Value, bool),
+    Edit(Path, FieldKind, bool),
     Add(Path, Value),
     Remove(Path),
     Move(Path, usize, usize),
@@ -134,7 +142,7 @@ pub enum Op {
 #[derive(Clone)]
 pub struct Edit {
     pub text: String,
-    pub kind: Value,
+    pub kind: FieldKind,
     pub optional: bool,
 }
 
@@ -144,19 +152,92 @@ impl Edit {
         if self.optional && input.is_empty() {
             return Ok(None);
         }
-        Ok(Some(match self.kind {
-            Value::Integer(_) => Value::Integer(input.parse()?),
-            Value::Float(_) => {
+        Ok(Some(match &self.kind {
+            FieldKind::Value(Value::Integer(_)) => Value::Integer(input.parse()?),
+            FieldKind::Value(Value::Float(_)) => {
                 let value: f64 = input.parse()?;
                 if !value.is_finite() {
                     return Err("Enter a finite number.".into());
                 }
                 Value::Float(value)
             }
-            Value::String(_) => Value::String(self.text.clone()),
+            FieldKind::Value(Value::String(_)) => Value::String(self.text.clone()),
+            FieldKind::Position => {
+                let coords = parse_position(input)?;
+                Value::Array(
+                    coords
+                        .into_iter()
+                        .map(|c| Value::Integer(i64::from(c)))
+                        .collect(),
+                )
+            }
+            FieldKind::WorkspaceIds => {
+                let ids = parse_workspace_ids(input)?;
+                Value::Array(
+                    ids.into_iter()
+                        .map(|id| Value::Integer(i64::from(id)))
+                        .collect(),
+                )
+            }
             _ => return Err("Unsupported field type.".into()),
         }))
     }
+}
+
+fn parse_position(input: &str) -> crate::config::Result<[i32; 2]> {
+    let parts: Vec<_> = input.split(',').map(str::trim).collect();
+    if parts.len() != 2 {
+        return Err("Enter x, y integers between -100000 and 100000.".into());
+    }
+    let parse_coord = |raw: &str| -> crate::config::Result<i32> {
+        let value: i32 = raw
+            .parse()
+            .map_err(|_| "Enter x, y integers between -100000 and 100000.")?;
+        if !(-100_000..=100_000).contains(&value) {
+            return Err("Position must be within -100000..=100000.".into());
+        }
+        Ok(value)
+    };
+    Ok([parse_coord(parts[0])?, parse_coord(parts[1])?])
+}
+
+fn format_position(value: Option<&Value>) -> String {
+    match value.and_then(Value::as_array).map(Vec::as_slice) {
+        Some([Value::Integer(x), Value::Integer(y)]) => format!("{x}, {y}"),
+        _ => String::new(),
+    }
+}
+
+fn parse_workspace_ids(input: &str) -> crate::config::Result<Vec<u32>> {
+    let mut ids = Vec::new();
+    for part in input.split(',') {
+        let raw = part.trim();
+        let id: u32 = raw
+            .parse()
+            .map_err(|_| "Enter comma-separated workspace IDs between 1 and 4096.")?;
+        if !(1..=4096).contains(&id) {
+            return Err("Workspace IDs must be between 1 and 4096.".into());
+        }
+        if ids.contains(&id) {
+            return Err(format!("Workspace ID {id} is listed twice.").into());
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+fn format_workspace_ids(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_integer)
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
 }
 
 pub const BAR_GROUPS: [&str; 3] = ["shell.bar.left", "shell.bar.center", "shell.bar.right"];
@@ -224,10 +305,16 @@ impl Form<'_> {
         let optional = optional_kind(&key);
         let workspace_options =
             || {
-                let count = get(self.draft, &self::path("compositor.workspace.predefined"))
-                    .and_then(Value::as_integer)
-                    .unwrap_or(1)
-                    .clamp(1, 10);
+                let mode = get(self.draft, &self::path("compositor.workspace.mode"))
+                    .and_then(Value::as_str);
+                let count = if matches!(mode, Some("synchronized" | "globally_unique")) {
+                    10
+                } else {
+                    get(self.draft, &self::path("compositor.workspace.predefined"))
+                        .and_then(Value::as_integer)
+                        .unwrap_or(1)
+                        .clamp(1, 10)
+                };
                 std::iter::once(("Use default workspace".into(), None))
                     .chain((1..=count).map(|number| {
                         (format!("Workspace {number}"), Some(Value::Integer(number)))
@@ -310,6 +397,89 @@ impl Form<'_> {
             ));
         }
 
+        if key == "compositor.output.display.*.position" {
+            let display = self
+                .edits
+                .get(path)
+                .map(|edit| edit.text.clone())
+                .unwrap_or_else(|| format_position(value));
+            self.register(control, Op::Edit(path.to_vec(), FieldKind::Position, true));
+            return Ok(row(
+                path,
+                &format!("{name} (optional)"),
+                Element::new(control, Widget::TextInput(TextEdit::new(display)?)),
+            ));
+        }
+
+        if key == "compositor.output.display.*.workspaces.ids" {
+            let display = self
+                .edits
+                .get(path)
+                .map(|edit| edit.text.clone())
+                .unwrap_or_else(|| format_workspace_ids(value));
+            self.register(
+                control,
+                Op::Edit(path.to_vec(), FieldKind::WorkspaceIds, true),
+            );
+            return Ok(row(
+                path,
+                &format!("{name} (optional)"),
+                Element::new(control, Widget::TextInput(TextEdit::new(display)?)),
+            ));
+        }
+
+        if key == "compositor.output.display.*.workspaces" {
+            let mode =
+                get(self.draft, &self::path("compositor.workspace.mode")).and_then(Value::as_str);
+            let mut elements = Vec::new();
+            match value.and_then(Value::as_table) {
+                Some(table) => {
+                    self.register(
+                        control,
+                        Op::ToggleTable(path.to_vec(), Value::Table(Table::new())),
+                    );
+                    elements.push(Element::new(
+                        control,
+                        Widget::Toggle {
+                            label: "Custom workspace policy".into(),
+                            checked: true,
+                        },
+                    ));
+                    elements.extend(self.table(path, table)?);
+                }
+                None if mode == Some("synchronized") => {
+                    elements.push(Element::new(
+                        control,
+                        Widget::Text(
+                            "Per-display workspace settings apply in independent or globally unique mode."
+                                .into(),
+                        ),
+                    ));
+                }
+                None => {
+                    let count = get(self.draft, &self::path("compositor.workspace.predefined"))
+                        .and_then(Value::as_integer)
+                        .unwrap_or(1)
+                        .clamp(1, 4095);
+                    let default_table = Value::Table(Table::from_iter([
+                        ("count".into(), Value::Integer(count)),
+                        ("dynamic".into(), Value::Boolean(true)),
+                    ]));
+                    self.register(control, Op::ToggleTable(path.to_vec(), default_table));
+                    elements.push(Element::new(
+                        control,
+                        Widget::Toggle {
+                            label: "Custom workspace policy".into(),
+                            checked: false,
+                        },
+                    ));
+                }
+            }
+            return Ok(Element::new(id(path, "group"), Widget::Panel)
+                .class("settings-details")
+                .children(elements));
+        }
+
         match value.or(optional.as_ref()) {
             Some(Value::Boolean(checked)) => {
                 self.register(control, Op::Toggle(path.to_vec()));
@@ -360,7 +530,11 @@ impl Form<'_> {
                     });
                 self.register(
                     control,
-                    Op::Edit(path.to_vec(), kind.clone(), optional.is_some()),
+                    Op::Edit(
+                        path.to_vec(),
+                        FieldKind::Value(kind.clone()),
+                        optional.is_some(),
+                    ),
                 );
                 let caption = if optional.is_some() {
                     format!("{name} (optional)")
@@ -403,6 +577,17 @@ impl Form<'_> {
         );
         let mut result = Vec::new();
         for name in keys {
+            if key == "compositor.output.display.*.workspaces" && name == "ids" {
+                let mode = get(self.draft, &self::path("compositor.workspace.mode"))
+                    .and_then(Value::as_str);
+                let has_ids = table
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty());
+                if mode != Some("globally_unique") && !has_ids {
+                    continue;
+                }
+            }
             let path = child(path, Part::Key(name.into()));
             let caption = if key == "notifications.app" {
                 name.to_string()
@@ -560,6 +745,7 @@ impl Form<'_> {
             "compositor.window_rules.application" => "Add by window ID",
             "compositor.window_rules.rule" => "Add window rule",
             "compositor.device" => "Add device override",
+            "compositor.output.display" => "Add display override",
             "compositor.bind" => "Add shortcut",
             "compositor.gesture.bind" => "Add gesture",
             "compositor.bind.*.args" => "Add argument",
@@ -657,6 +843,7 @@ impl Form<'_> {
                     .unwrap_or("Window rule")
                     .into(),
                 "compositor.bind.*.args" => format!("Argument {}", index + 1),
+                "compositor.output.display" => raw_label.unwrap_or("New display override").into(),
                 _ => raw_label
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("Item {}", index + 1)),
@@ -768,6 +955,20 @@ fn label(path: &[Part]) -> String {
         "shell.bar.system.items" => "System indicators".into(),
         "appearance.theme.theme" => "Custom theme name".into(),
         "compositor.scale" => "Output scale (1–4)".into(),
+        "compositor.output" => "Displays & arrangement".into(),
+        "compositor.output.mirror" => "Mirror primary display".into(),
+        "compositor.output.layout" => "Multi-monitor layout".into(),
+        "compositor.output.display" => "Display overrides".into(),
+        "compositor.output.display.*.name" => "Output name (e.g. DP-1, eDP-1)".into(),
+        "compositor.output.display.*.mode" => "Mode (WIDTHxHEIGHT[@HZ])".into(),
+        "compositor.output.display.*.vrr" => "Variable refresh rate (VRR)".into(),
+        "compositor.output.display.*.transform" => "Rotation & flip".into(),
+        "compositor.output.display.*.scale" => "Scale (1–4)".into(),
+        "compositor.output.display.*.position" => "Position (x, y)".into(),
+        "compositor.output.display.*.workspaces" => "Workspace policy".into(),
+        "compositor.output.display.*.workspaces.count" => "Workspace count (1–4095)".into(),
+        "compositor.output.display.*.workspaces.dynamic" => "Grow workspaces dynamically".into(),
+        "compositor.output.display.*.workspaces.ids" => "Workspace IDs (comma-separated)".into(),
         "compositor.modkey" => "Primary modifier (MOD)".into(),
         "compositor.bind" => "Custom bindings".into(),
         "compositor.gesture.bind" => "Swipe bindings".into(),
@@ -776,7 +977,11 @@ fn label(path: &[Part]) -> String {
         "compositor.bind.*.dispatch" => "Action".into(),
         "compositor.bind.*.args" => "Action arguments".into(),
         "session.startup.*.command" => "Command".into(),
+        "compositor.workspace.mode" => "Multi-monitor workspace mode".into(),
         "compositor.workspace.predefined" => "Permanent workspaces (1–4095)".into(),
+        "compositor.workspace.skip_empty" => "Skip empty workspaces".into(),
+        "updates" => "Updates".into(),
+        "updates.check" => "Check for updates automatically".into(),
         "compositor.master_percent" => "Master width (10–90%)".into(),
         "compositor.window_rules.application" => "Application rules".into(),
         "compositor.window_rules.application.*.app_id"
@@ -811,6 +1016,16 @@ fn label(path: &[Part]) -> String {
 fn optional_keys(key: &str) -> &'static [&'static str] {
     match key {
         "appearance.theme" => &["theme"],
+        "compositor.output" => &["display"],
+        "compositor.output.display.*" => &[
+            "mode",
+            "vrr",
+            "transform",
+            "scale",
+            "position",
+            "workspaces",
+        ],
+        "compositor.output.display.*.workspaces" => &["ids"],
         "compositor.device.*" => &[
             "enabled",
             "tap_to_click",
@@ -844,7 +1059,8 @@ fn optional_kind(key: &str) -> Option<Value> {
     }
     Some(match name {
         "charge_limit" | "start" | "end" | "scroll_button" | "workspace" => Value::Integer(0),
-        "sensitivity" => Value::Float(0.0),
+        "sensitivity" | "scale" => Value::Float(0.0),
+        "display" | "position" | "ids" => Value::Array(Vec::new()),
         "enabled"
         | "tap_to_click"
         | "tap_and_drag"
@@ -912,6 +1128,29 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
                 ),
             ]);
         }
+        "compositor.output.layout" => &["horizontal", "vertical"],
+        "compositor.output.display.*.vrr" => &["off", "on", "fullscreen"],
+        "compositor.output.display.*.transform" => {
+            let mut items = vec![("Inherit".into(), None)];
+            items.extend(string_choices(&[
+                ("Normal", "normal"),
+                ("90°", "90"),
+                ("180°", "180"),
+                ("270°", "270"),
+                ("Flipped", "flipped"),
+                ("Flipped 90°", "flipped-90"),
+                ("Flipped 180°", "flipped-180"),
+                ("Flipped 270°", "flipped-270"),
+            ]));
+            return Some(items);
+        }
+        "compositor.workspace.mode" => {
+            return Some(string_choices(&[
+                ("Independent per monitor", "independent"),
+                ("Synchronized across monitors", "synchronized"),
+                ("Globally unique IDs", "globally_unique"),
+            ]));
+        }
         "compositor.modkey" => &["Super", "Alt"],
         "compositor.device.*.accel_profile" => &["adaptive", "flat"],
         "compositor.device.*.scroll_method" => {
@@ -924,7 +1163,9 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
             "focus-down",
             "focus-left",
             "focus-next",
+            "focus-next-monitor",
             "focus-previous",
+            "focus-previous-monitor",
             "focus-right",
             "focus-up",
             "last-workspace",
@@ -934,6 +1175,8 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
             "move-down",
             "move-left",
             "move-right",
+            "move-to-next-monitor",
+            "move-to-previous-monitor",
             "move-to-workspace",
             "move-up",
             "move-window",
@@ -997,6 +1240,7 @@ fn list_item(key: &str) -> crate::config::Result<Value> {
     let source = match key {
         "compositor.bind" => "keys = ''\ndispatch = 'toggle-floating'\nargs = []",
         "compositor.device" => "name = ''",
+        "compositor.output.display" => "name = ''",
         "compositor.gesture.bind" => "fingers = 3\ndirection = 'horizontal'\naction = 'workspace'",
         "compositor.window_rules.application" => "app_id = ''",
         "compositor.window_rules.rule" => "[match]\n[set]",
@@ -1004,6 +1248,10 @@ fn list_item(key: &str) -> crate::config::Result<Value> {
         _ => return Ok(Value::String(String::new())),
     };
     Ok(toml::from_str(source)?)
+}
+
+pub fn is_optional_list(path: &[Part]) -> bool {
+    matches!(schema_key(path).as_str(), "compositor.output.display")
 }
 
 pub fn field_name(path: &[Part]) -> String {

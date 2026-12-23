@@ -33,7 +33,15 @@ Leave **Custom theme name** blank to use the built-in Knave theme.
 
 In **Display**, choose **Import wallpaper…** to browse for a PNG or JPEG.
 Settings shows a preview with the selected fit and stores the image as PNG
-when saved. **Use theme default** clears the custom wallpaper.
+when saved. **Use theme default** clears the custom wallpaper. Under **Displays
+& arrangement**, configure output mirroring, default multi-monitor layout, and
+per-display overrides (mode, VRR, rotation, scale, position, and workspace
+policy).
+
+In **Workspaces**, choose the multi-monitor workspace mode (**Independent per
+monitor**, **Synchronized across monitors**, or **Globally unique IDs**). For
+independent and globally unique modes, configure per-display counts, dynamic
+growth, and explicit workspace IDs under **Display → Display overrides**.
 
 In **Startup & dock**, choose installed apps to open at login or pin in
 Overview. **Window rules** lets you choose an app or match a window by title
@@ -57,4 +65,7 @@ follow titlebars by default. Choose **Standard** or **None** to set them indepen
 
 Knave includes Print shortcuts for screenshots. In **Shortcuts**, add a
 shortcut, enter the keys and choose **Screenshot** to add or override a binding. Pick a region, output or window and either
-save to Pictures or copy to the clipboard. Choose **Reload** to bind configuration reload.
+save to Pictures or copy to the clipboard. Choose **Reload** to bind configuration reload, or the monitor focus/move actions to switch between displays.
+
+In **Updates**, turn automatic update checks on or off. The release channel
+comes from the install record.
