@@ -27,7 +27,8 @@ only `install.sh` and `BUILDINFO`. Unknown flags exit with status 2.
 resolves to, or `none`), `knave_ui`, `target`, `distro`, `distro_version`.
 `scripts/check-release-package.sh` smoke-tests packaging, install and uninstall.
 
-**Save & reload** writes the Knave configuration and runs `knave reload`.
+**Save & reload** runs `knave config check` on the new settings, writes them only
+if they pass, then runs `knave reload`.
 Leave **Custom theme name** blank to use the built-in Knave theme.
 
 In **Display**, choose **Import wallpaper…** to browse for a PNG or JPEG.

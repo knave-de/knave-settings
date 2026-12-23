@@ -341,7 +341,7 @@ impl Settings {
                     Some(Value::String(image.into())),
                 );
             }
-            config::save(&self.file, &self.baseline, &draft)
+            config::save(&self.file, &self.baseline, &draft, config::knave_check)
         })();
         let saved = match saved {
             Ok(saved) => saved,
@@ -1278,7 +1278,7 @@ mod tests {
             .position(|v| v.as_str() == Some("battery"))
             .unwrap();
         app.action(Action::Selected(add, battery as _), &mut ctx)?;
-        config::save(&file, &app.baseline, &app.draft)?;
+        config::save(&file, &app.baseline, &app.draft, |_| Ok(()))?;
         let saved = config::load(&file)?;
         let bar = &saved["shell"]["bar"];
         assert_eq!(bar["future"].as_str(), Some("keep"));
