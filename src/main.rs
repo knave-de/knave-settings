@@ -1,5 +1,6 @@
 mod apps;
 mod config;
+mod displays;
 mod environment;
 mod forms;
 mod wallpaper;
@@ -32,6 +33,9 @@ const SESSION_OPTIONS: u64 = 17;
 const NAV: u64 = 100;
 const WINDOW_TAB: u64 = 150;
 const BAR_TAB: u64 = 170;
+const DISPLAY_TAB: u64 = 180;
+const REFRESH_DISPLAYS: u64 = 183;
+const OPEN_DISPLAY_RULES: u64 = 184;
 const RULE_TAB: u64 = 160;
 const BROWSER_ENTRY: u64 = 10_000;
 
@@ -47,6 +51,9 @@ const CSS: &str = "
 .app-row { padding: 4px 8px; background-color: var(--canvas); border-radius: 6px; }
 .window-tabs { background-color: transparent; }
 .settings-nav-heading { font-weight: 600; padding: 8px 0px 0px; }
+.monitor-map { background-color: var(--canvas); border-radius: 8px; }
+.monitor-tile { background-color: var(--surface-raised); border-radius: 4px; }
+.monitor-tile text { text-align: center; }
 .wallpaper-frame { background-color: #000000; border-radius: 10px; }
 .settings-footer { background-color: var(--surface-raised); }
 ";
@@ -57,6 +64,19 @@ struct Page {
     hint: &'static str,
 }
 
+const DISPLAY_TABS: &[(&str, &[&str])] = &[
+    (
+        "Arrangement",
+        &[
+            "compositor.output.mirror",
+            "compositor.output.layout",
+            "compositor.scale",
+        ],
+    ),
+    ("Display rules", &["compositor.output.display"]),
+    ("Wallpaper", &["shell.wallpaper.fit"]),
+];
+
 const PAGES: &[Page] = &[
     Page {
         title: "Appearance",
@@ -65,12 +85,8 @@ const PAGES: &[Page] = &[
     },
     Page {
         title: "Display",
-        fields: &[
-            "shell.wallpaper.fit",
-            "compositor.scale",
-            "compositor.output",
-        ],
-        hint: "Use Display overrides to configure mode, VRR, rotation, scale, position, or workspace policy per connector (e.g. DP-1, eDP-1). Mode, VRR, and workspace rules also accept * and ? wildcards.",
+        fields: &[],
+        hint: "",
     },
     Page {
         title: "Status bar",
@@ -85,7 +101,7 @@ const PAGES: &[Page] = &[
     Page {
         title: "Workspaces",
         fields: &["compositor.workspace"],
-        hint: "Independent gives each monitor its own workspaces. Synchronized switches monitors together. Globally unique assigns explicit workspace IDs per monitor under Display.",
+        hint: "",
     },
     Page {
         title: "Window rules",
@@ -250,6 +266,8 @@ struct Settings {
     devices: Option<Vec<String>>,
     catalog: knave_apps::Catalog,
     picker: Option<apps::Picker>,
+    display_tab: usize,
+    displays: Option<Vec<displays::Display>>,
     window_tab: usize,
     bar_tab: usize,
     rule_tab: usize,
@@ -278,6 +296,8 @@ impl Settings {
             devices: None,
             catalog: knave_apps::Catalog::load().unwrap_or_default(),
             picker: None,
+            display_tab: 0,
+            displays: None,
             window_tab: 0,
             bar_tab: 0,
             rule_tab: 0,
@@ -490,26 +510,24 @@ impl Settings {
             )
             .layout(Layout::new().height(Length::Fill))
         });
-        let mut default = Element::action_button(
+        let mut default = footer_button(
             DEFAULT_WALLPAPER,
             "Use theme default",
             ButtonVariant::Secondary,
-        );
+        )
+        .layout(Layout::new().width(Length::Auto).min_width(176.0));
         default.enabled = self.import.is_some() || typed.shell.wallpaper.image.is_some();
         Ok(vec![
             Element::new(34, Widget::Panel)
                 .class("wallpaper-frame")
-                .layout(
-                    Layout::new()
-                        .width(Length::Px(544.0))
-                        .height(Length::Px(305.0)),
-                )
+                .layout(Layout::new().max_width(544.0).height(Length::Px(305.0)))
                 .children(image.into_iter().collect()),
             text(35, message),
             Element::new(36, Widget::Panel)
                 .layout(Layout::new().flow(Flow::Row))
                 .children(vec![
-                    Element::action_button(BROWSE, "Import wallpaper…", ButtonVariant::Secondary),
+                    footer_button(BROWSE, "Import wallpaper…", ButtonVariant::Secondary)
+                        .layout(Layout::new().width(Length::Auto).min_width(176.0)),
                     default,
                 ]),
         ])
@@ -536,9 +554,6 @@ impl Settings {
             if !page.hint.is_empty() {
                 content.push(text(30, page.hint));
             }
-            if page.title == "Display" {
-                content.extend(self.wallpaper()?);
-            }
             if page.title == "Environment" {
                 content.extend(self.environment_view()?);
             }
@@ -553,6 +568,53 @@ impl Settings {
                 }
             }
             let mut fields = page.fields;
+            if page.title == "Display" {
+                fields = DISPLAY_TABS[self.display_tab].1;
+                content.push(tabs(
+                    84,
+                    DISPLAY_TAB,
+                    DISPLAY_TABS.len(),
+                    DISPLAY_TABS,
+                    self.display_tab,
+                ));
+            }
+            let mirrored = get(&self.draft, &path("compositor.output.mirror"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            if page.title == "Display" {
+                match self.display_tab {
+                    0 => {}
+                    1 if mirrored => {
+                        fields = &[];
+                        content.push(text(40, "Turn off mirroring in Arrangement to edit display rules."));
+                    }
+                    1 => content.push(text(40, "Rules apply from top to bottom. Later matches override earlier settings. Use * or ? for resolution, refresh policy and workspaces. Rotation, scale and position need an exact connector.")),
+                    _ => content.extend(self.wallpaper()?),
+                }
+            }
+            if page.title == "Workspaces" {
+                let mode =
+                    get(&self.draft, &path("compositor.workspace.mode")).and_then(Value::as_str);
+                if mirrored {
+                    fields = &[];
+                }
+                let hint = if mirrored {
+                    "Mirrored displays share a workspace list. These switching modes apply to extended displays."
+                } else {
+                    match mode {
+                        Some("synchronized") => {
+                            "Switch all displays to the same workspace number together. Each display keeps its own windows."
+                        }
+                        Some("globally_unique") => {
+                            "Workspace numbers are unique across displays. A numbered shortcut focuses the display that owns that workspace."
+                        }
+                        _ => {
+                            "Each display has its own workspace numbers. Workspace shortcuts operate on the focused display."
+                        }
+                    }
+                };
+                content.push(text(41, hint));
+            }
             if page.title == "Status bar" {
                 fields = BAR_TABS[self.bar_tab].1;
                 content.push(tabs(83, BAR_TAB, BAR_TABS.len(), BAR_TABS, self.bar_tab));
@@ -609,8 +671,30 @@ impl Settings {
                 expanded: &self.expanded,
                 actions: &mut self.actions,
                 devices: self.devices.as_deref(),
+                displays: self.displays.as_deref().unwrap_or_default(),
             };
-            content.extend(form.fields(fields)?);
+            if page.title == "Display" && self.display_tab == 0 {
+                let (mirror, extended) = fields.split_at(1);
+                content.extend(form.fields(mirror)?);
+                if mirrored {
+                    content.push(text(40, "Mirrored displays share the primary display’s workspace. Turn off mirroring to edit the extended layout."));
+                }
+                content.push(displays::inventory(
+                    self.displays.as_deref(),
+                    &self.draft,
+                    &self.edits,
+                    form.actions,
+                    mirrored,
+                ));
+                if !mirrored {
+                    content.extend(form.fields(extended)?);
+                }
+            } else {
+                content.extend(form.fields(fields)?);
+            }
+            if page.title == "Workspaces" && !mirrored {
+                content.push(form.workspace_policies()?);
+            }
             if page.title == "Notifications" {
                 content.push(text(37, "Add a policy by application ID"));
                 content.push(
@@ -630,6 +714,7 @@ impl Settings {
                 page.title,
                 content,
                 match page.title {
+                    "Display" => 340 + self.display_tab as u64,
                     "Status bar" => 330 + self.bar_tab as u64,
                     "Windows" => 300 + self.window_tab as u64,
                     "Window rules" => 320 + self.rule_tab as u64,
@@ -755,6 +840,20 @@ impl Settings {
         self.expanded = self.expanded.drain().filter_map(remap).collect();
     }
 
+    fn add_list_item(&mut self, list: Path, value: Value) {
+        let index =
+            if let Some(items) = get_mut(&mut self.draft, &list).and_then(Value::as_array_mut) {
+                items.push(value);
+                items.len() - 1
+            } else {
+                set(&mut self.draft, &list, Some(Value::Array(vec![value])));
+                0
+            };
+        let mut item = list;
+        item.push(forms::Part::Index(index));
+        self.expanded.insert(item);
+    }
+
     fn form_action(&mut self, action: Action, op: Op) -> config::Result<bool> {
         match (action, op) {
             (
@@ -799,6 +898,7 @@ impl Settings {
                     if value.as_ref().and_then(Value::as_str) == Some("screenshot") {
                         self.flush_edits()?;
                     }
+                    self.edits.remove(&path);
                     forms::select(&mut self.draft, &path, value.clone());
                     self.preview = None;
                 }
@@ -816,19 +916,20 @@ impl Settings {
                     replace,
                 });
             }
-            (Action::Activated(_), Op::Add(path, value)) => {
-                if let Some(items) = get_mut(&mut self.draft, &path).and_then(Value::as_array_mut) {
-                    let mut new = path;
-                    new.push(forms::Part::Index(items.len()));
-                    self.expanded.insert(new);
-                    items.push(value);
+            (Action::Activated(_), Op::ConfigureDisplay(name, existing)) => {
+                let rules = path("compositor.output.display");
+                self.display_tab = 1;
+                if let Some(index) = existing {
+                    let mut item = rules;
+                    item.push(forms::Part::Index(index));
+                    self.expanded.insert(item);
                 } else {
-                    let mut new = path.clone();
-                    new.push(forms::Part::Index(0));
-                    self.expanded.insert(new);
-                    set(&mut self.draft, &path, Some(Value::Array(vec![value])));
+                    let entry =
+                        Value::Table(toml::Table::from_iter([("name".into(), name.into())]));
+                    self.add_list_item(rules, entry);
                 }
             }
+            (Action::Activated(_), Op::Add(path, value)) => self.add_list_item(path, value),
             (Action::Activated(_), Op::Remove(path)) => {
                 let empty_parent =
                     if let Some((forms::Part::Index(removed), list)) = path.split_last() {
@@ -1031,6 +1132,18 @@ impl Settings {
             }
             apps::CANCEL => self.picker = None,
             SESSION_OPTIONS => self.session_options = !self.session_options,
+            REFRESH_DISPLAYS => self.displays = displays::connected(),
+            OPEN_DISPLAY_RULES => {
+                self.page = PAGES
+                    .iter()
+                    .position(|page| page.title == "Display")
+                    .unwrap();
+                self.display_tab = 1;
+                self.displays = displays::connected();
+            }
+            number if (DISPLAY_TAB..DISPLAY_TAB + DISPLAY_TABS.len() as u64).contains(&number) => {
+                self.display_tab = (number - DISPLAY_TAB) as usize;
+            }
             number if (WINDOW_TAB..WINDOW_TAB + WINDOW_TABS.len() as u64).contains(&number) => {
                 self.window_tab = (number - WINDOW_TAB) as usize;
             }
@@ -1066,6 +1179,9 @@ impl Settings {
                 self.picker = None;
                 if PAGES[self.page].title == "Input & devices" {
                     self.device_names();
+                }
+                if PAGES[self.page].title == "Display" {
+                    self.displays = displays::connected();
                 }
             }
             number if number >= BROWSER_ENTRY => {
@@ -1478,6 +1594,66 @@ mod tests {
     }
 
     #[test]
+    fn connected_display_modes_update_the_selected_rule() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[[compositor.output.display]]\nname = 'DP-1'\n")?;
+        let mut app = Settings::new(file)?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        let mode = displays::Mode {
+            width: 2560,
+            height: 1440,
+            refresh: 59940,
+        };
+        app.displays = Some(vec![
+            displays::Display {
+                name: "DP-1".into(),
+                position: Some([-2560, 0]),
+                size: Some([2560, 1440]),
+                current: Some(mode),
+                modes: vec![mode],
+                ..Default::default()
+            },
+            displays::Display {
+                name: "eDP-1".into(),
+                position: Some([0, 0]),
+                size: Some([1920, 1080]),
+                ..Default::default()
+            },
+        ]);
+        app.page = PAGES
+            .iter()
+            .position(|page| page.title == "Display")
+            .unwrap();
+        app.render()?;
+        let edit = *app
+            .actions
+            .iter()
+            .find(|(_, op)| matches!(op, Op::ConfigureDisplay(_, Some(0))))
+            .unwrap()
+            .0;
+        app.action(Action::Activated(edit), &mut ctx)?;
+        assert_eq!(app.draft, app.baseline);
+
+        let mut field = path("compositor.output.display");
+        field.extend([forms::Part::Index(0), forms::Part::Key("mode".into())]);
+        app.action(
+            Action::TextChanged(ElementId(forms::id(&field, "control")), "bad mode".into()),
+            &mut ctx,
+        )?;
+        app.action(
+            Action::Selected(ElementId(forms::id(&field, "picker")), 1),
+            &mut ctx,
+        )?;
+        app.flush_edits().map_err(|error| error.to_string())?;
+        assert_eq!(
+            get(&app.draft, &field).and_then(Value::as_str),
+            Some("2560x1440@59.94")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn workspace_mode_and_display_controls_work() -> AppResult {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("config.toml");
@@ -1486,6 +1662,7 @@ mod tests {
 
         // Display page: add first override even when `compositor.output.display` is omitted.
         app.page = PAGES.iter().position(|p| p.title == "Display").unwrap();
+        app.display_tab = 1;
         app.render()?;
         let displays = path("compositor.output.display");
         app.action(
@@ -1541,6 +1718,7 @@ mod tests {
 
         // Display page now exposes workspace IDs for globally_unique mode.
         app.page = PAGES.iter().position(|p| p.title == "Display").unwrap();
+        app.display_tab = 1;
         app.render()?;
         let mut ws_count = field("workspaces");
         ws_count.push(forms::Part::Key("count".into()));
@@ -1572,6 +1750,7 @@ mod tests {
         // Removing the last display override drops the optional array cleanly.
         app.load();
         app.page = PAGES.iter().position(|p| p.title == "Display").unwrap();
+        app.display_tab = 1;
         app.render()?;
         app.action(
             Action::Activated(ElementId(forms::id(&display, "remove"))),
@@ -1613,6 +1792,7 @@ mod tests {
         )?;
         let mut app = Settings::new(file)?;
         app.page = PAGES.iter().position(|p| p.title == "Display").unwrap();
+        app.display_tab = 1;
         let mut display = path("compositor.output.display");
         display.push(forms::Part::Index(0));
         app.expanded.insert(display.clone());
