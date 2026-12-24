@@ -31,17 +31,19 @@ resolves to, or `none`), `knave_ui`, `target`, `distro`, `distro_version`.
 if they pass, then runs `knave reload`.
 Leave **Custom theme name** blank to use the built-in Knave theme.
 
-In **Display**, choose **Import wallpaper…** to browse for a PNG or JPEG.
-Settings shows a preview with the selected fit and stores the image as PNG
-when saved. **Use theme default** clears the custom wallpaper. Under **Displays
-& arrangement**, configure output mirroring, default multi-monitor layout, and
-per-display overrides (mode, VRR, rotation, scale, position, and workspace
-policy).
+In **Display → Arrangement**, see the connected Wayland displays and their
+current positions. Set the default scale, layout, or mirroring. Choose **Add
+rule** on a connected display to fill in its connector automatically. In
+**Display rules**, select an advertised mode or enter a custom mode, and
+configure VRR, rotation, scale, and position. Later matching rules take precedence.
 
-In **Workspaces**, choose the multi-monitor workspace mode (**Independent per
-monitor**, **Synchronized across monitors**, or **Globally unique IDs**). For
-independent and globally unique modes, configure per-display counts, dynamic
-growth, and explicit workspace IDs under **Display → Display overrides**.
+In **Display → Wallpaper**, import a PNG or JPEG, choose its fit, or restore
+the theme default. Settings stores imported wallpaper as PNG when saved.
+
+In **Workspaces**, choose how extended displays switch workspaces and edit
+the counts and growth policies on existing display rules. **Globally unique
+IDs** also lets you reserve workspace numbers per display. Restart the Knave
+session after changing the switching mode or per-display workspace policies.
 
 In **Startup & dock**, choose installed apps to open at login or pin in
 Overview. **Window rules** lets you choose an app or match a window by title
