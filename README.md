@@ -65,6 +65,11 @@ lock**, set either timeout to zero to disable that timer.
 In **Windows → Behavior**, toggle server-side titlebars. GTK action buttons
 follow titlebars by default. Choose **Standard** or **None** to set them independently.
 
+In **Windows → Tiling layout**, preview the master position, size, and where
+new windows open. **Use inherited layout** clears the user overrides when you
+save. Workspace-specific position and size changes survive reloads. Bind
+**Reset layout** in Shortcuts to restore the defaults on the focused workspace.
+
 Knave includes Print shortcuts for screenshots. In **Shortcuts**, add a
 shortcut, enter the keys and choose **Screenshot** to add or override a binding. Pick a region, output or window and either
 save to Pictures or copy to the clipboard. Choose **Reload** to bind configuration reload, or the monitor focus/move actions to switch between displays.

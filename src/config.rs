@@ -6,15 +6,70 @@ use std::{
     process::Command,
 };
 
-use knave_config::{Config, ConfigDocument};
+use knave_config::{Config, ConfigDocument, LayoutConfig};
 use toml::{Table, Value};
 use toml_edit::{DocumentMut, Item};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-pub fn load(path: &Path) -> Result<Value> {
-    let document = ConfigDocument::load_session_path(path)?;
-    draft_from_source(document.config().clone(), &document.effective_source())
+pub const LAYOUT_KEYS: [&str; 3] = ["master_percent", "master_position", "new_window"];
+
+pub struct Snapshot {
+    pub values: Value,
+    pub layout_defaults: LayoutDefaults,
+}
+
+#[derive(Default)]
+pub struct LayoutDefaults {
+    pub values: LayoutConfig,
+    pub reset_error: Option<String>,
+}
+
+pub fn load(path: &Path) -> Result<Snapshot> {
+    snapshot(&ConfigDocument::load_session_path(path)?)
+}
+
+fn snapshot(document: &ConfigDocument) -> Result<Snapshot> {
+    let mut user: Value = toml::from_str(&document.source())?;
+    let values = draft_from_document(document, &user)?;
+    let mut defaults = LayoutDefaults {
+        values: document.config().compositor.layout,
+        reset_error: None,
+    };
+    if let Some(layout) = user
+        .get_mut("compositor")
+        .and_then(|compositor| compositor.get_mut("layout"))
+        .and_then(Value::as_table_mut)
+    {
+        let original_len = layout.len();
+        layout.retain(|key, _| !LAYOUT_KEYS.contains(&key));
+        if layout.len() != original_len {
+            match document.with_user_source(&toml::to_string(&user)?) {
+                Ok(inherited) => defaults.values = inherited.config().compositor.layout,
+                Err(error) => defaults.reset_error = Some(error.to_string()),
+            }
+        }
+    }
+    Ok(Snapshot {
+        values,
+        layout_defaults: defaults,
+    })
+}
+
+fn draft_from_document(document: &ConfigDocument, user: &Value) -> Result<Value> {
+    let mut draft = draft_from_source(document.config().clone(), &document.effective_source())?;
+    let user_layout = user.get("compositor").and_then(|value| value.get("layout"));
+    let draft_layout = draft["compositor"]["layout"]
+        .as_table_mut()
+        .expect("serialized layout table");
+    // Store just the user overrides for layout, so removing an override is a
+    // detectable edit even when its value matches the inherited default.
+    for key in LAYOUT_KEYS {
+        if user_layout.and_then(|layout| layout.get(key)).is_none() {
+            draft_layout.remove(key);
+        }
+    }
+    Ok(draft)
 }
 
 fn draft_from_source(typed: Config, source: &str) -> Result<Value> {
@@ -155,7 +210,7 @@ pub fn save(
     baseline: &Value,
     draft: &Value,
     check: impl FnOnce(&Path) -> Result<()>,
-) -> Result<Value> {
+) -> Result<Snapshot> {
     let mut draft = draft.clone();
     if let Some(bindings) = draft
         .get_mut("compositor")
@@ -199,7 +254,7 @@ pub fn save(
     let source = read(path)?;
     let mut document: DocumentMut = source.parse()?;
     let current = ConfigDocument::load_session_path(user_path)?;
-    let latest = draft_from_source(current.config().clone(), &current.effective_source())?;
+    let latest = draft_from_document(&current, &toml::from_str(&current.source())?)?;
     let mut keys = Vec::new();
     patch(document.as_table_mut(), &mut keys, baseline, draft, &latest)?;
     let updated = document.to_string();
@@ -234,6 +289,7 @@ pub fn save(
             }
         }
     }
+    let saved = snapshot(&candidate)?;
     // Knave resolves the environment file relative to the configuration, so the
     // checked copy sits beside it. KNAVE_CONFIG disables system layers, so the
     // copy holds the already merged settings.
@@ -261,7 +317,7 @@ pub fn save(
         temp.persist(path)?;
         directory.sync_all()?;
     }
-    draft_from_source(typed.clone(), &candidate.effective_source())
+    Ok(saved)
 }
 
 fn patch(
@@ -398,6 +454,19 @@ fn position_tables(table: &mut toml_edit::Table, position: isize) {
 mod tests {
     use super::*;
     use crate::forms::{path, set};
+
+    fn load(path: &Path) -> Result<Value> {
+        Ok(super::load(path)?.values)
+    }
+
+    fn save(
+        path: &Path,
+        baseline: &Value,
+        draft: &Value,
+        check: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Value> {
+        Ok(super::save(path, baseline, draft, check)?.values)
+    }
 
     fn accept(_: &Path) -> Result<()> {
         Ok(())
