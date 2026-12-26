@@ -58,12 +58,21 @@ In **Status bar**, use **General** for placement, height, autohide and clock
 format. In **Layout**, choose a module’s section to move it, or use **Up** and
 **Down** to reorder it. **Indicators** controls the items inside **System**.
 
+In **Notifications**, choose which displays show banners. **Matching outputs**
+accepts connector names or `*` and `?` patterns; select **outputs** to use the
+list. Set a maximum to cap how many displays show a banner at once.
+
 **Keyboard** edits XKB layouts and repeat timing. **Gestures** pairs horizontal
 swipes with workspace switching and vertical swipes with Overview. In **Screen
 lock**, set either timeout to zero to disable that timer.
 
 In **Windows → Behavior**, toggle server-side titlebars. GTK action buttons
 follow titlebars by default. Choose **Standard** or **None** to set them independently.
+
+In **Windows → Tiling layout**, preview the master position, size, and where
+new windows open. **Use inherited layout** clears the user overrides when you
+save. Workspace-specific position and size changes survive reloads. Bind
+**Reset layout** in Shortcuts to restore the defaults on the focused workspace.
 
 Knave includes Print shortcuts for screenshots. In **Shortcuts**, add a
 shortcut, enter the keys and choose **Screenshot** to add or override a binding. Pick a region, output or window and either

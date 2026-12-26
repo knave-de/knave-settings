@@ -61,12 +61,35 @@ pub fn set(root: &mut Value, path: &[Part], value: Option<Value>) {
 }
 
 pub fn select(root: &mut Value, path: &[Part], value: Option<Value>) {
-    if schema_key(path) == "compositor.bind.*.dispatch"
-        && value.as_ref().and_then(Value::as_str) == Some("screenshot")
-    {
+    if schema_key(path) == "compositor.bind.*.dispatch" {
         let args = child(&path[..path.len() - 1], Part::Key("args".into()));
-        if !get(root,&args).and_then(Value::as_array).is_some_and(|items| matches!(items.as_slice(), [mode,dest] if crate::config::valid_capture(mode.as_str(),dest.as_str()))) {
-            set(root,&args,Some(Value::Array(vec!["region".into(),"save".into()])));
+        let previous = get(root, path).and_then(Value::as_str);
+        let items = get(root, &args)
+            .and_then(Value::as_array)
+            .map(Vec::as_slice);
+        let replacement = match value.as_ref().and_then(Value::as_str) {
+            Some("screenshot") if !matches!(items, Some([mode, dest]) if crate::config::valid_capture(mode.as_str(), dest.as_str())) => {
+                Some(vec!["region".into(), "save".into()])
+            }
+            Some("set-master-position") if !matches!(items, Some([position]) if crate::layout::POSITIONS.iter().any(|(choice, _)| position.as_str() == Some(choice.as_str()))) => {
+                Some(vec!["left".into()])
+            }
+            Some("cycle-master-position") if !matches!(items, Some([direction]) if matches!(direction.as_str(), Some("next" | "previous"))) => {
+                Some(vec![])
+            }
+            Some("promote-master" | "reset-layout") => Some(vec![]),
+            Some("screenshot" | "set-master-position" | "cycle-master-position") => None,
+            _ if matches!(
+                previous,
+                Some("set-master-position" | "cycle-master-position")
+            ) =>
+            {
+                Some(vec![])
+            }
+            _ => None,
+        };
+        if let Some(replacement) = replacement {
+            set(root, &args, Some(Value::Array(replacement)));
         }
     }
     if schema_key(path) == "compositor.gesture.bind.*.direction" {
@@ -81,6 +104,23 @@ pub fn select(root: &mut Value, path: &[Part], value: Option<Value>) {
         }
     }
     set(root, path, value);
+}
+
+pub fn dispatch_changes_arguments(root: &Value, path: &[Part], next: Option<&Value>) -> bool {
+    schema_key(path) == "compositor.bind.*.dispatch"
+        && (matches!(
+            next.and_then(Value::as_str),
+            Some(
+                "screenshot"
+                    | "set-master-position"
+                    | "cycle-master-position"
+                    | "promote-master"
+                    | "reset-layout"
+            )
+        ) || matches!(
+            get(root, path).and_then(Value::as_str),
+            Some("set-master-position" | "cycle-master-position")
+        ))
 }
 
 fn schema_key(path: &[Part]) -> String {
@@ -939,6 +979,59 @@ impl Form<'_> {
                 .class("settings-group")
                 .children(children));
         }
+        if key == "compositor.bind.*.args" {
+            let dispatch = binding_dispatch(self.draft, path);
+            let (label, options) = match dispatch {
+                Some("set-master-position") => (
+                    "Master position",
+                    crate::layout::POSITIONS
+                        .iter()
+                        .map(|(position, label)| (*label, position.as_str()))
+                        .collect::<Vec<_>>(),
+                ),
+                Some("cycle-master-position") => (
+                    "Cycle direction",
+                    vec![("Next", "next"), ("Previous", "previous")],
+                ),
+                _ => ("", Vec::new()),
+            };
+            if !options.is_empty() {
+                let selected = match items {
+                    [] if dispatch == Some("cycle-master-position") => Some(0),
+                    [arg] => options
+                        .iter()
+                        .position(|(_, value)| arg.as_str() == Some(value)),
+                    _ => None,
+                };
+                let menu = options
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (label, _))| MenuItem::option(index as u64, *label))
+                    .collect();
+                let control = self.register(
+                    id(path, "control"),
+                    Op::Choose(
+                        path.to_vec(),
+                        options
+                            .into_iter()
+                            .map(|(_, arg)| Some(Value::Array(vec![arg.into()])))
+                            .collect(),
+                    ),
+                );
+                return Ok(row(
+                    path,
+                    label,
+                    Element::new(
+                        control,
+                        Widget::Dropdown {
+                            label: "Choose".into(),
+                            items: menu,
+                            selected: selected.map(|index| index as u64),
+                        },
+                    ),
+                ));
+            }
+        }
         let mut add_buttons = Vec::new();
         if key == "compositor.window_rules.application" {
             let choose =
@@ -1155,7 +1248,6 @@ fn label(path: &[Part]) -> String {
         "compositor.workspace.skip_empty" => "Skip empty workspaces".into(),
         "updates" => "Updates".into(),
         "updates.check" => "Check for updates automatically".into(),
-        "compositor.master_percent" => "Master width (10–90%)".into(),
         "compositor.window_rules.application" => "Application rules".into(),
         "compositor.window_rules.application.*.app_id"
         | "compositor.window_rules.rule.*.match.app_id" => "Window app ID".into(),
@@ -1173,6 +1265,9 @@ fn label(path: &[Part]) -> String {
         "compositor.focus_cycle_order" => "Window switching order".into(),
         "compositor.window_rules.rule" => "Specific window rules".into(),
         "notifications.app" => "Application policies".into(),
+        "notifications.banner_monitor" => "Show banners on".into(),
+        "notifications.banner_outputs" => "Matching outputs (supports * and ?)".into(),
+        "notifications.max_banner_outputs" => "Maximum displays showing banners".into(),
         "quick_settings.night_light.start" => "Start (minutes after midnight)".into(),
         "quick_settings.night_light.end" => "End (minutes after midnight)".into(),
         "quick_settings.night_light.temperature" => "Color temperature (K)".into(),
@@ -1221,6 +1316,7 @@ fn optional_keys(key: &str) -> &'static [&'static str] {
         "compositor.window_rules.rule.*.match" => &["app_id", "title_contains", "title_regex"],
         "quick_settings" => &["charge_limit"],
         "quick_settings.night_light" => &["start", "end"],
+        "notifications" => &["banner_outputs", "max_banner_outputs"],
         _ => &[],
     }
 }
@@ -1231,9 +1327,11 @@ fn optional_kind(key: &str) -> Option<Value> {
         return None;
     }
     Some(match name {
-        "charge_limit" | "start" | "end" | "scroll_button" | "workspace" => Value::Integer(0),
+        "charge_limit" | "start" | "end" | "scroll_button" | "workspace" | "max_banner_outputs" => {
+            Value::Integer(0)
+        }
         "sensitivity" | "scale" => Value::Float(0.0),
-        "display" | "position" | "ids" => Value::Array(Vec::new()),
+        "display" | "position" | "ids" | "banner_outputs" => Value::Array(Vec::new()),
         "enabled"
         | "tap_to_click"
         | "tap_and_drag"
@@ -1249,10 +1347,13 @@ fn optional_kind(key: &str) -> Option<Value> {
 }
 
 fn screenshot_args(draft: &Value, path: &[Part]) -> bool {
+    binding_dispatch(draft, path) == Some("screenshot")
+}
+
+fn binding_dispatch<'a>(draft: &'a Value, path: &[Part]) -> Option<&'a str> {
     get(draft, &path[..path.len() - 1])
         .and_then(|v| v.get("dispatch"))
         .and_then(Value::as_str)
-        == Some("screenshot")
 }
 
 /// Keeps a configured name that is not connected, such as a `*` pattern, selectable.
@@ -1278,6 +1379,7 @@ fn string_choices(items: &[(&str, &str)]) -> Vec<(String, Option<Value>)> {
 
 fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Value>)>> {
     let values: &[&str] = match key {
+        "notifications.banner_monitor" => &["primary", "focused", "all", "outputs"],
         "appearance.theme.mode" => &["system", "dark", "light"],
         "appearance.theme.contrast" => &["standard", "high"],
         "appearance.theme.chroma" => &["full-color", "monochrome"],
@@ -1332,6 +1434,7 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
         "compositor.device.*.click_method" => &["button_areas", "clickfinger"],
         "compositor.bind.*.dispatch" => &[
             "close",
+            "cycle-master-position",
             "exec",
             "focus-down",
             "focus-left",
@@ -1355,13 +1458,16 @@ fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Va
             "move-window",
             "next-workspace",
             "previous-workspace",
+            "promote-master",
             "quit",
             "reload",
+            "reset-layout",
             "reset-master",
             "resize-master",
             "resize-window",
             "restore-minimized",
             "screenshot",
+            "set-master-position",
             "toggle-floating",
             "toggle-maximize",
             "toggle-overview",

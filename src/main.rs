@@ -3,6 +3,7 @@ mod config;
 mod displays;
 mod environment;
 mod forms;
+mod layout;
 mod wallpaper;
 
 use std::{
@@ -137,7 +138,7 @@ const PAGES: &[Page] = &[
     Page {
         title: "Notifications",
         fields: &["notifications"],
-        hint: "",
+        hint: "Choose which displays show passive banners. Matching output names support * and ? wildcards; output names are required for matching mode.",
     },
     Page {
         title: "Screen lock",
@@ -199,6 +200,8 @@ const RULE_TABS: &[(&str, &[&str])] = &[
     ("By window title or ID", &["compositor.window_rules.rule"]),
 ];
 
+const TILING_TAB: usize = 1;
+
 const WINDOW_TABS: &[(&str, &[&str])] = &[
     (
         "Behavior",
@@ -207,9 +210,9 @@ const WINDOW_TABS: &[(&str, &[&str])] = &[
             "session.window_controls",
             "compositor.focus_cycle_order",
             "compositor.switch_to_new_window_workspace",
-            "compositor.master_percent",
         ],
     ),
+    ("Tiling layout", &[]),
     (
         "Borders & gaps",
         &[
@@ -252,6 +255,9 @@ struct Settings {
     file: PathBuf,
     baseline: Value,
     draft: Value,
+    layout_defaults: config::LayoutDefaults,
+    compact_layout: bool,
+    layout_size_preview: Option<u8>,
     edits: HashMap<Path, Edit>,
     expanded: HashSet<Path>,
     actions: HashMap<ElementId, Op>,
@@ -283,6 +289,9 @@ impl Settings {
             file,
             baseline: defaults.clone(),
             draft: defaults,
+            layout_defaults: config::LayoutDefaults::default(),
+            compact_layout: false,
+            layout_size_preview: None,
             edits: HashMap::new(),
             expanded: HashSet::new(),
             actions: HashMap::new(),
@@ -305,16 +314,18 @@ impl Settings {
             environment: Err(String::new()),
         };
         app.load();
-        app.scene.set_stylesheet(CSS)?;
+        app.scene.set_stylesheet(&format!("{CSS}{}", layout::CSS))?;
         app.render()?;
         Ok(app)
     }
 
     fn load(&mut self) {
         match config::load(&self.file) {
-            Ok(value) => {
-                self.baseline = value.clone();
-                self.draft = value;
+            Ok(snapshot) => {
+                self.baseline = snapshot.values.clone();
+                self.draft = snapshot.values;
+                self.layout_defaults = snapshot.layout_defaults;
+                self.layout_size_preview = None;
                 self.edits.clear();
                 self.import = None;
                 self.preview = None;
@@ -381,8 +392,9 @@ impl Settings {
                 return Err(error);
             }
         };
-        self.baseline = saved.clone();
-        self.draft = saved;
+        self.baseline = saved.values.clone();
+        self.draft = saved.values;
+        self.layout_defaults = saved.layout_defaults;
         self.import = None;
         self.preview = None;
         if let Ok(environment) = &mut self.environment {
@@ -629,6 +641,14 @@ impl Settings {
                 content.push(tabs(81, WINDOW_TAB, 3, WINDOW_TABS, self.window_tab));
                 if self.window_tab == 0 {
                     content.push(text(33,"When titlebars are off, GTK action buttons default to none unless decoupled below."));
+                } else if self.window_tab == TILING_TAB {
+                    content.push(text(33, "Set the default tiling layout for workspaces."));
+                    content.push(layout::editor(
+                        &self.draft,
+                        self.layout_defaults.values,
+                        self.compact_layout,
+                        self.layout_size_preview,
+                    )?);
                 }
             }
             if page.title == "Window rules" {
@@ -895,7 +915,7 @@ impl Settings {
             }
             (Action::Selected(_, index), Op::Choose(path, options)) => {
                 if let Some(value) = options.get(index as usize) {
-                    if value.as_ref().and_then(Value::as_str) == Some("screenshot") {
+                    if forms::dispatch_changes_arguments(&self.draft, &path, value.as_ref()) {
                         self.flush_edits()?;
                     }
                     self.edits.remove(&path);
@@ -1058,6 +1078,19 @@ impl Settings {
     }
 
     fn event(&mut self, action: Action, id: ElementId) -> config::Result<bool> {
+        if self.loaded
+            && PAGES[self.page].title == "Windows"
+            && self.window_tab == TILING_TAB
+            && layout::action(
+                &action,
+                &mut self.draft,
+                &self.layout_defaults,
+                &mut self.layout_size_preview,
+            )?
+        {
+            self.status.clear();
+            return Ok(true);
+        }
         if let Some(op) = self.actions.get(&id).cloned() {
             return self.form_action(action, op);
         }
@@ -1208,11 +1241,25 @@ impl Application for Settings {
         &mut self.scene
     }
 
+    fn resized(&mut self, ctx: &mut AppContext<'_>) -> AppResult {
+        let compact = ctx.inner_size()[0] < 920.0;
+        if compact != self.compact_layout {
+            self.compact_layout = compact;
+            if PAGES[self.page].title == "Windows" && self.window_tab == TILING_TAB {
+                self.render()?;
+            }
+        }
+        Ok(())
+    }
+
     fn action(&mut self, action: Action, _ctx: &mut AppContext<'_>) -> AppResult {
         let id = match &action {
             Action::Activated(id)
             | Action::TextChanged(id, _)
             | Action::Toggled(id, _)
+            | Action::ValueChanged(id, _)
+            | Action::ValueCommitted(id, _)
+            | Action::Cancelled(id)
             | Action::Selected(id, _)
             | Action::Submitted(id, _)
             | Action::Cut { id, .. } => *id,
@@ -1431,7 +1478,7 @@ mod tests {
             .unwrap();
         app.action(Action::Selected(add, battery as _), &mut ctx)?;
         config::save(&file, &app.baseline, &app.draft, |_| Ok(()))?;
-        let saved = config::load(&file)?;
+        let saved = config::load(&file)?.values;
         let bar = &saved["shell"]["bar"];
         assert_eq!(bar["future"].as_str(), Some("keep"));
         assert_eq!(bar["left"][2].as_str(), Some("battery"));
@@ -1735,7 +1782,7 @@ mod tests {
         // Flush and verify saved config.
         app.flush_edits().map_err(|e| e.to_string())?;
         config::save(&file, &app.baseline, &app.draft, |_| Ok(())).map_err(|e| e.to_string())?;
-        let saved = config::load(&file).map_err(|e| e.to_string())?;
+        let saved = config::load(&file).map_err(|e| e.to_string())?.values;
         let typed: Config = saved.try_into()?;
         assert_eq!(
             typed.compositor.workspace.mode,
@@ -1861,6 +1908,140 @@ mod tests {
         assert_eq!(
             forms::get(&app.draft, &path("updates.check")),
             Some(&Value::Boolean(false))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn layout_shortcuts_offer_valid_arguments() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "[[compositor.bind]]\nkeys = 'F9'\ndispatch = 'set-master-position'\nargs = ['left']\n",
+        )?;
+        let mut app = Settings::new(file)?;
+        app.page = PAGES
+            .iter()
+            .position(|page| page.title == "Shortcuts")
+            .unwrap();
+        let mut entry = path("compositor.bind");
+        entry.push(forms::Part::Index(0));
+        app.expanded.insert(entry.clone());
+        app.render()?;
+
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        let mut args = entry.clone();
+        args.extend(path("args"));
+        let args_id = ElementId(forms::id(&args, "control"));
+        app.action(Action::Selected(args_id, 3), &mut ctx)?;
+        assert_eq!(
+            get(&app.draft, &args),
+            Some(&Value::Array(vec!["bottom".into()]))
+        );
+
+        entry.extend(path("dispatch"));
+        let dispatch = ElementId(forms::id(&entry, "control"));
+        for (name, selection) in [
+            ("cycle-master-position", Some(1)),
+            ("reset-layout", None),
+            ("promote-master", None),
+        ] {
+            let Some(Op::Choose(_, options)) = app.actions.get(&dispatch) else {
+                panic!("missing dispatch picker");
+            };
+            let index = options
+                .iter()
+                .position(|value| value.as_ref().and_then(Value::as_str) == Some(name))
+                .unwrap();
+            app.action(Action::Selected(dispatch, index as u64), &mut ctx)?;
+            assert_eq!(get(&app.draft, &args), Some(&Value::Array(vec![])));
+            if let Some(index) = selection {
+                app.action(Action::Selected(args_id, index), &mut ctx)?;
+                assert_eq!(
+                    get(&app.draft, &args),
+                    Some(&Value::Array(vec!["previous".into()]))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn notification_placement_controls_edit_and_validate_together() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[notifications]\nbanner_monitor = 'focused'\n")?;
+        let mut app = Settings::new(file.clone())?;
+        app.page = PAGES
+            .iter()
+            .position(|page| page.title == "Notifications")
+            .unwrap();
+        app.render()?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+
+        let monitor = path("notifications.banner_monitor");
+        let monitor_id = ElementId(forms::id(&monitor, "control"));
+        let Some(Op::Choose(_, options)) = app.actions.get(&monitor_id) else {
+            panic!("missing banner monitor choices");
+        };
+        assert_eq!(
+            options,
+            &[
+                Some(Value::String("primary".into())),
+                Some(Value::String("focused".into())),
+                Some(Value::String("all".into())),
+                Some(Value::String("outputs".into())),
+            ]
+        );
+        app.action(Action::Selected(monitor_id, 3), &mut ctx)?;
+        let invalid = match config::save(&file, &app.baseline, &app.draft, |_| Ok(())) {
+            Ok(_) => panic!("outputs mode without a matching output must be rejected"),
+            Err(error) => error,
+        };
+        assert!(
+            invalid
+                .to_string()
+                .contains("banner_outputs must not be empty")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "[notifications]\nbanner_monitor = 'focused'\n"
+        );
+
+        let outputs = path("notifications.banner_outputs");
+        app.action(
+            Action::Activated(ElementId(forms::id(&outputs, "add"))),
+            &mut ctx,
+        )?;
+        app.render()?;
+        let mut output = outputs.clone();
+        output.push(forms::Part::Index(0));
+        let output_id = ElementId(forms::id(&output, "control"));
+        app.action(Action::TextChanged(output_id, "DP-*".into()), &mut ctx)?;
+
+        let limit = path("notifications.max_banner_outputs");
+        let limit_id = ElementId(forms::id(&limit, "control"));
+        let Some(Op::Edit(_, forms::FieldKind::Value(Value::Integer(_)), true)) =
+            app.actions.get(&limit_id)
+        else {
+            panic!("maximum output count should be an optional integer");
+        };
+        app.action(Action::TextChanged(limit_id, "4".into()), &mut ctx)?;
+        app.flush_edits()?;
+
+        let saved = config::save(&file, &app.baseline, &app.draft, |_| Ok(()))?;
+        assert_eq!(
+            saved.values["notifications"]["banner_monitor"].as_str(),
+            Some("outputs")
+        );
+        assert_eq!(
+            saved.values["notifications"]["banner_outputs"][0].as_str(),
+            Some("DP-*")
+        );
+        assert_eq!(
+            saved.values["notifications"]["max_banner_outputs"].as_integer(),
+            Some(4)
         );
         Ok(())
     }
