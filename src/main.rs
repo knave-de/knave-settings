@@ -138,7 +138,7 @@ const PAGES: &[Page] = &[
     Page {
         title: "Notifications",
         fields: &["notifications"],
-        hint: "",
+        hint: "Choose which displays show passive banners. Matching output names support * and ? wildcards; output names are required for matching mode.",
     },
     Page {
         title: "Screen lock",
@@ -1964,6 +1964,85 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn notification_placement_controls_edit_and_validate_together() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[notifications]\nbanner_monitor = 'focused'\n")?;
+        let mut app = Settings::new(file.clone())?;
+        app.page = PAGES
+            .iter()
+            .position(|page| page.title == "Notifications")
+            .unwrap();
+        app.render()?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+
+        let monitor = path("notifications.banner_monitor");
+        let monitor_id = ElementId(forms::id(&monitor, "control"));
+        let Some(Op::Choose(_, options)) = app.actions.get(&monitor_id) else {
+            panic!("missing banner monitor choices");
+        };
+        assert_eq!(
+            options,
+            &[
+                Some(Value::String("primary".into())),
+                Some(Value::String("focused".into())),
+                Some(Value::String("all".into())),
+                Some(Value::String("outputs".into())),
+            ]
+        );
+        app.action(Action::Selected(monitor_id, 3), &mut ctx)?;
+        let invalid = match config::save(&file, &app.baseline, &app.draft, |_| Ok(())) {
+            Ok(_) => panic!("outputs mode without a matching output must be rejected"),
+            Err(error) => error,
+        };
+        assert!(
+            invalid
+                .to_string()
+                .contains("banner_outputs must not be empty")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "[notifications]\nbanner_monitor = 'focused'\n"
+        );
+
+        let outputs = path("notifications.banner_outputs");
+        app.action(
+            Action::Activated(ElementId(forms::id(&outputs, "add"))),
+            &mut ctx,
+        )?;
+        app.render()?;
+        let mut output = outputs.clone();
+        output.push(forms::Part::Index(0));
+        let output_id = ElementId(forms::id(&output, "control"));
+        app.action(Action::TextChanged(output_id, "DP-*".into()), &mut ctx)?;
+
+        let limit = path("notifications.max_banner_outputs");
+        let limit_id = ElementId(forms::id(&limit, "control"));
+        let Some(Op::Edit(_, forms::FieldKind::Value(Value::Integer(_)), true)) =
+            app.actions.get(&limit_id)
+        else {
+            panic!("maximum output count should be an optional integer");
+        };
+        app.action(Action::TextChanged(limit_id, "4".into()), &mut ctx)?;
+        app.flush_edits()?;
+
+        let saved = config::save(&file, &app.baseline, &app.draft, |_| Ok(()))?;
+        assert_eq!(
+            saved.values["notifications"]["banner_monitor"].as_str(),
+            Some("outputs")
+        );
+        assert_eq!(
+            saved.values["notifications"]["banner_outputs"][0].as_str(),
+            Some("DP-*")
+        );
+        assert_eq!(
+            saved.values["notifications"]["max_banner_outputs"].as_integer(),
+            Some(4)
+        );
         Ok(())
     }
 

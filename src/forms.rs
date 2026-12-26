@@ -1265,6 +1265,9 @@ fn label(path: &[Part]) -> String {
         "compositor.focus_cycle_order" => "Window switching order".into(),
         "compositor.window_rules.rule" => "Specific window rules".into(),
         "notifications.app" => "Application policies".into(),
+        "notifications.banner_monitor" => "Show banners on".into(),
+        "notifications.banner_outputs" => "Matching outputs (supports * and ?)".into(),
+        "notifications.max_banner_outputs" => "Maximum displays showing banners".into(),
         "quick_settings.night_light.start" => "Start (minutes after midnight)".into(),
         "quick_settings.night_light.end" => "End (minutes after midnight)".into(),
         "quick_settings.night_light.temperature" => "Color temperature (K)".into(),
@@ -1313,6 +1316,7 @@ fn optional_keys(key: &str) -> &'static [&'static str] {
         "compositor.window_rules.rule.*.match" => &["app_id", "title_contains", "title_regex"],
         "quick_settings" => &["charge_limit"],
         "quick_settings.night_light" => &["start", "end"],
+        "notifications" => &["banner_outputs", "max_banner_outputs"],
         _ => &[],
     }
 }
@@ -1323,9 +1327,11 @@ fn optional_kind(key: &str) -> Option<Value> {
         return None;
     }
     Some(match name {
-        "charge_limit" | "start" | "end" | "scroll_button" | "workspace" => Value::Integer(0),
+        "charge_limit" | "start" | "end" | "scroll_button" | "workspace" | "max_banner_outputs" => {
+            Value::Integer(0)
+        }
         "sensitivity" | "scale" => Value::Float(0.0),
-        "display" | "position" | "ids" => Value::Array(Vec::new()),
+        "display" | "position" | "ids" | "banner_outputs" => Value::Array(Vec::new()),
         "enabled"
         | "tap_to_click"
         | "tap_and_drag"
@@ -1373,6 +1379,7 @@ fn string_choices(items: &[(&str, &str)]) -> Vec<(String, Option<Value>)> {
 
 fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Value>)>> {
     let values: &[&str] = match key {
+        "notifications.banner_monitor" => &["primary", "focused", "all", "outputs"],
         "appearance.theme.mode" => &["system", "dark", "light"],
         "appearance.theme.contrast" => &["standard", "high"],
         "appearance.theme.chroma" => &["full-color", "monochrome"],

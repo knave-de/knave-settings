@@ -58,6 +58,10 @@ In **Status bar**, use **General** for placement, height, autohide and clock
 format. In **Layout**, choose a module’s section to move it, or use **Up** and
 **Down** to reorder it. **Indicators** controls the items inside **System**.
 
+In **Notifications**, choose which displays show banners. **Matching outputs**
+accepts connector names or `*` and `?` patterns; select **outputs** to use the
+list. Set a maximum to cap how many displays show a banner at once.
+
 **Keyboard** edits XKB layouts and repeat timing. **Gestures** pairs horizontal
 swipes with workspace switching and vertical swipes with Overview. In **Screen
 lock**, set either timeout to zero to disable that timer.
