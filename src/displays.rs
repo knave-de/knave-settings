@@ -32,6 +32,17 @@ pub struct Mode {
     pub refresh: i32,
 }
 
+impl Display {
+    pub fn label(&self) -> &str {
+        if self.name.starts_with("eDP") || self.name.starts_with("LVDS") {
+            "Built-in display"
+        } else if self.name.is_empty() {
+            "Unknown display"
+        } else {
+            &self.name
+        }
+    }
+}
 impl Mode {
     pub fn selector(self) -> String {
         format!(
@@ -200,56 +211,104 @@ pub fn inventory(
     mirrored: bool,
 ) -> Element {
     let mut content = vec![
-        Element::heading(60, "Connected displays", HeadingLevel::H2),
-        footer_button(
-            REFRESH_DISPLAYS,
-            "Refresh displays",
-            ButtonVariant::Secondary,
-        ),
+        Element::new(64, Widget::Panel)
+            .class("plain")
+            .layout(Layout::new().flow(Flow::Row).align(Align::Center))
+            .children(vec![
+                Element::heading(60, "Connected displays", HeadingLevel::H2),
+                crate::small_button(REFRESH_DISPLAYS, "Refresh", ButtonVariant::Ghost),
+            ]),
     ];
     match displays {
-        None => content.push(text(61, "Display detection requires a Wayland session. You can still enter connector names in Display rules.")),
+        None => {
+            content.push(text(
+                61,
+                "Display detection requires Wayland. You can still add display rules.",
+            ));
+        }
         Some([]) => content.push(text(61, "No displays were reported by the session.")),
         Some(displays) => {
-            let has_map = (!mirrored).then(|| arrangement(displays)).flatten().map(|map| content.push(map)).is_some();
+            let map = monitor_map(displays, mirrored);
+            let has_map = map.is_some() && displays.len() > 1;
+            content.extend(map);
             let rules = path("compositor.output.display");
             let entries = get(draft, &rules).and_then(Value::as_array);
             for (index, display) in displays.iter().enumerate() {
                 let item = [Part::Key("connected-displays".into()), Part::Index(index)];
-                let connector = if display.name.is_empty() { "Unknown connector" } else { &display.name };
-                let heading = if has_map { format!("{}  {connector}", index + 1) } else { connector.into() };
-                let mut details = vec![Element::heading(id(&item, "heading"), heading, HeadingLevel::H3)];
-                if !display.description.is_empty() && display.description != display.name {
+                let connector = if display.name.is_empty() {
+                    "Unknown connector"
+                } else {
+                    &display.name
+                };
+                let heading = if has_map {
+                    format!("{}  {connector}", index + 1)
+                } else {
+                    display.label().to_owned()
+                };
+                let mut details = vec![Element::heading(
+                    id(&item, "heading"),
+                    heading,
+                    HeadingLevel::H3,
+                )];
+                if displays.len() > 1
+                    && !display.description.is_empty()
+                    && display.description != display.name
+                {
                     details.push(text(id(&item, "description"), &display.description));
                 }
                 let mut summary = Vec::new();
                 if let Some(mode) = display.current {
-                    summary.push(mode.label());
+                    if displays.len() == 1 {
+                        summary.push(format!("{connector} · {} Hz", mode.refresh as f64 / 1000.));
+                    } else {
+                        summary.push(mode.label());
+                    }
                 }
-                if let Some([x, y]) = display.position.filter(|_| !mirrored) {
+                if let Some([x, y]) = display.position.filter(|_| !mirrored && displays.len() > 1) {
                     summary.push(format!("Position {x}, {y}"));
                 }
                 if !summary.is_empty() {
-                    details.push(text(id(&item, "summary"), summary.join("  ·  ")));
+                    details.push(text(id(&item, "summary"), summary.join("  ·  ")).class("muted"));
                 }
+                let mut details = vec![
+                    Element::new(id(&item, "info"), Widget::Panel)
+                        .class("plain")
+                        .layout(Layout::new().gap(2.))
+                        .children(details),
+                ];
                 if !mirrored && !display.name.is_empty() {
-                    let existing = entries.and_then(|entries| entries.iter().enumerate().rposition(|(index, value)| {
-                        let mut name_path = rules.clone();
-                        name_path.extend([Part::Index(index), Part::Key("name".into())]);
-                        edits.get(&name_path).map(|edit| edit.text.trim())
-                            .or_else(|| value.get("name").and_then(Value::as_str))
-                            .is_some_and(|name| name.eq_ignore_ascii_case(&display.name))
-                    }));
+                    let existing = entries.and_then(|entries| {
+                        entries.iter().enumerate().rposition(|(index, value)| {
+                            let mut name_path = rules.clone();
+                            name_path.extend([Part::Index(index), Part::Key("name".into())]);
+                            edits
+                                .get(&name_path)
+                                .map(|edit| edit.text.trim())
+                                .or_else(|| value.get("name").and_then(Value::as_str))
+                                .is_some_and(|name| name.eq_ignore_ascii_case(&display.name))
+                        })
+                    });
                     let button = id(&item, "configure");
-                    actions.insert(ElementId(button), Op::ConfigureDisplay(display.name.clone(), existing));
-                    details.push(footer_button(button,
-                        if existing.is_some() { "Edit rule" } else { "Add rule" },
-                        ButtonVariant::Secondary));
+                    actions.insert(
+                        ElementId(button),
+                        Op::ConfigureDisplay(display.name.clone(), existing),
+                    );
+                    details.push(footer_button(
+                        button,
+                        if existing.is_some() {
+                            "Edit rule"
+                        } else {
+                            "Add rule"
+                        },
+                        ButtonVariant::Secondary,
+                    ));
                 }
-                content.push(Element::new(id(&item, "card"), Widget::Panel)
-                    .class("monitor-map")
-                    .layout(Layout::new().padding(12.0))
-                    .children(details));
+                content.push(
+                    Element::new(id(&item, "card"), Widget::Panel)
+                        .class("plain")
+                        .layout(Layout::new().flow(Flow::Row).align(Align::Center))
+                        .children(details),
+                );
             }
         }
     }
@@ -304,4 +363,33 @@ fn arrangement(displays: &[Display]) -> Option<Element> {
             )
             .children(children),
     )
+}
+
+fn monitor_map(displays: &[Display], mirrored: bool) -> Option<Element> {
+    if let [display] = displays {
+        let mode = display
+            .current
+            .map(|m| format!(" · {} × {}", m.width, m.height))
+            .unwrap_or_default();
+        return Some(
+            Element::new(63, Widget::Panel)
+                .class("monitor-map")
+                .layout(Layout::new().padding(16.).align(Align::Center))
+                .children(vec![
+                    Element::new(65, Widget::Panel)
+                        .class("monitor-tile")
+                        .layout(
+                            Layout::new()
+                                .width(Length::Px(260.))
+                                .height(Length::Px(115.))
+                                .justify(Justify::Center),
+                        )
+                        .children(vec![
+                            text(66, display.label()),
+                            text(67, format!("{}{mode}", display.name)).class("muted"),
+                        ]),
+                ]),
+        );
+    }
+    arrangement(displays).filter(|_| !mirrored)
 }
