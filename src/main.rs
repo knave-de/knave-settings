@@ -47,6 +47,9 @@ const INPUT_TAB: u64 = 190;
 const NIGHT_SCHEDULE: u64 = 192;
 const SYSTEM_PREVIEW: u64 = 193;
 const BROWSER_ENTRY: u64 = 10_000;
+const LOGO_DARK_SVG: &str = include_str!("../data/icons/knave-logo-dark.svg");
+const LOGO_LIGHT_SVG: &str = include_str!("../data/icons/knave-logo-light.svg");
+const BRAND_LOGO: u64 = 943;
 
 const CSS: &str = "
 .plain { background-color:transparent; }
@@ -54,7 +57,6 @@ const CSS: &str = "
 .zone { border:1px solid var(--border); padding:7px; gap:5px; background-color:transparent; }
 .module { border:1px solid var(--border); border-radius:6px; padding:4px; font-size:14px; }
 .module:selected, .settings-nav selectable:selected { border-color:var(--accent); }
-.nav-brand { color:var(--accent); border:1px solid var(--accent); border-radius:6px; text-align:center; }
 .tabs { background-color:transparent; border-bottom:1px solid var(--border); }
 .tabs selectable { background-color:transparent; color:var(--text-secondary); border:0px solid transparent; border-radius:0px; padding:6px 1px; font-size:14px; }
 .tabs selectable:selected { color:var(--accent); border-bottom:2px solid var(--accent); background-color:transparent; }
@@ -296,6 +298,9 @@ struct Settings {
     browser: Option<wallpaper::Browser>,
     import: Option<wallpaper::Import>,
     preview: Option<(String, Result<UiImage, String>)>,
+    logo_dark: Option<UiImage>,
+    logo_light: Option<UiImage>,
+    logo_theme: Theme,
     app_id: String,
     /// Names reported by `knave devices`; `None` when detection failed.
     devices: Option<Vec<String>>,
@@ -335,6 +340,9 @@ impl Settings {
             browser: None,
             import: None,
             preview: None,
+            logo_dark: load_logo(false),
+            logo_light: load_logo(true),
+            logo_theme: Theme::Dark,
             app_id: String::new(),
             devices: None,
             catalog: knave_apps::Catalog::load().unwrap_or_default(),
@@ -1164,6 +1172,28 @@ impl Settings {
         } else {
             vec![revert, save]
         };
+        let logo = if self.logo_theme == Theme::Light {
+            self.logo_light.as_ref().or(self.logo_dark.as_ref())
+        } else {
+            self.logo_dark.as_ref().or(self.logo_light.as_ref())
+        };
+        let mut header = Vec::with_capacity(2);
+        if let Some(logo) = logo.cloned() {
+            header.push(
+                Element::new(
+                    BRAND_LOGO,
+                    Widget::Image(
+                        logo,
+                        ImageStyle {
+                            fit: ImageFit::Contain,
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .layout(Layout::new().width(Length::Px(24.)).height(Length::Px(24.))),
+            );
+        }
+        header.push(Element::heading(903, "Knave Settings", HeadingLevel::H3));
         let sidebar = Element::new(941, Widget::Panel)
             .layout(
                 Layout::new()
@@ -1175,12 +1205,7 @@ impl Settings {
             .children(vec![
                 Element::new(942, Widget::Panel)
                     .layout(Layout::new().flow(Flow::Row).align(Align::Center))
-                    .children(vec![
-                        text(943, "K")
-                            .class("nav-brand")
-                            .layout(Layout::new().width(Length::Px(24.)).height(Length::Px(24.))),
-                        Element::heading(903, "Knave Settings", HeadingLevel::H3),
-                    ]),
+                    .children(header),
                 Element::new(FILTER, Widget::TextInput(filter)),
                 Element::new(902, Widget::Scroll)
                     .class("settings-nav")
@@ -1852,6 +1877,14 @@ impl Application for Settings {
         &mut self.scene
     }
 
+    fn theme_changed(&mut self, theme: Theme) -> AppResult {
+        if self.logo_theme != theme {
+            self.logo_theme = theme;
+            self.render()?;
+        }
+        Ok(())
+    }
+
     fn resized(&mut self, ctx: &mut AppContext<'_>) -> AppResult {
         let width = (ctx.inner_size()[0] - 270.).clamp(1., 818.);
         if width != self.column_width {
@@ -1899,6 +1932,11 @@ fn preserve_selection(element: &mut Element, id: ElementId, edit: &TextEdit) {
     for child in &mut element.children {
         preserve_selection(child, id, edit);
     }
+}
+
+fn load_logo(light: bool) -> Option<UiImage> {
+    let svg = if light { LOGO_LIGHT_SVG } else { LOGO_DARK_SVG };
+    UiImage::from_svg(svg, 48, 48)
 }
 
 fn text(id: u64, caption: impl Into<String>) -> Element {
@@ -2162,6 +2200,28 @@ fn main() -> AppResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_uses_bundled_knave_logo_and_follows_theme() -> AppResult {
+        for light in [false, true] {
+            let logo = load_logo(light).expect("bundled Knave logo SVG must rasterize");
+            assert_eq!((logo.width(), logo.height()), (48, 48));
+            assert!(logo.pixels().as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+        }
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        let dark_pixels = match app.scene.widget(ElementId(BRAND_LOGO)) {
+            Some(Widget::Image(image, _)) => image.pixels().to_vec(),
+            other => panic!("expected sidebar logo image, got {other:?}"),
+        };
+        app.theme_changed(Theme::Light)?;
+        let light_pixels = match app.scene.widget(ElementId(BRAND_LOGO)) {
+            Some(Widget::Image(image, _)) => image.pixels().to_vec(),
+            other => panic!("expected sidebar logo image, got {other:?}"),
+        };
+        assert_ne!(dark_pixels, light_pixels);
+        Ok(())
+    }
 
     #[test]
     fn review_step_flushes_edits_and_shortcut_conflicts_are_rejected() -> AppResult {
