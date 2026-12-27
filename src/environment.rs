@@ -50,6 +50,10 @@ impl Environment {
         })
     }
 
+    pub fn revert(&mut self) {
+        self.variables.clone_from(&self.baseline);
+    }
+
     pub fn changed(&self) -> bool {
         self.variables != self.baseline
     }

@@ -19,6 +19,11 @@ use knave_config::{Config, ConfigDocument, WallpaperFit};
 use knave_ui::{HeadingLevel, ImageFit, ImageStyle, UiImage, toolkit::*};
 use toml::Value;
 
+const OPEN_APPEARANCE: u64 = 19;
+const UNDO_IMPORT: u64 = 20;
+const UNDO_ENV: u64 = 21;
+const FILTER: u64 = 18;
+const MOVE_MODULE: u64 = 760;
 const SAVE: u64 = 1;
 const REVERT: u64 = 2;
 const STATUS: u64 = 3;
@@ -38,25 +43,43 @@ const DISPLAY_TAB: u64 = 180;
 const REFRESH_DISPLAYS: u64 = 183;
 const OPEN_DISPLAY_RULES: u64 = 184;
 const RULE_TAB: u64 = 160;
+const INPUT_TAB: u64 = 190;
+const NIGHT_SCHEDULE: u64 = 192;
+const SYSTEM_PREVIEW: u64 = 193;
 const BROWSER_ENTRY: u64 = 10_000;
+const LOGO_DARK_SVG: &str = include_str!("../data/icons/knave-logo-dark.svg");
+const LOGO_LIGHT_SVG: &str = include_str!("../data/icons/knave-logo-light.svg");
+const BRAND_LOGO: u64 = 943;
 
 const CSS: &str = "
-.settings-nav { background-color: var(--surface-raised); }
+.plain { background-color:transparent; }
+.muted { color:var(--text-secondary); font-size:13px; }
+.zone { border:1px solid var(--border); padding:7px; gap:5px; background-color:transparent; }
+.module { border:1px solid var(--border); border-radius:6px; padding:4px; font-size:14px; }
+.module:selected, .settings-nav selectable:selected { border-color:var(--accent); }
+.tabs { background-color:transparent; border-bottom:1px solid var(--border); }
+.tabs selectable { background-color:transparent; color:var(--text-secondary); border:0px solid transparent; border-radius:0px; padding:6px 1px; font-size:14px; }
+.tabs selectable:selected { color:var(--accent); border-bottom:2px solid var(--accent); background-color:transparent; }
+.settings-nav selectable { font-size:14px; padding:5px 9px; }
+
+.settings-nav { background-color: transparent; }
+.bar-preview { border:1px solid var(--border); background-color: var(--surface-sunken); border-radius: 4px; padding: 8px; gap: 8px; }
+.effect-row { padding: 5px 0px; }
 .settings-nav selectable { text-align: left; }
-.settings-group { padding: 16px; gap: 9px; background-color: var(--surface-raised); border-radius: 10px; }
-.settings-row { gap: 14px; background-color: transparent; }
+.settings-group { border:1px solid var(--border); padding: 15px 17px; gap: 10px; background-color: var(--surface-raised); border-radius: 10px; }
+.settings-row { border-top:1px solid var(--border); padding:9px 0px 0px; gap: 14px; background-color: transparent; }
 .settings-label { padding: 10px 0px; }
 .settings-input { text-align: left; }
 .settings-details { padding: 4px 0px 4px 10px; gap: 6px; background-color: transparent; }
 .settings-details selectable, .app-option { text-align: left; }
 .app-row { padding: 4px 8px; background-color: var(--canvas); border-radius: 6px; }
 .window-tabs { background-color: transparent; }
-.settings-nav-heading { font-weight: 600; padding: 8px 0px 0px; }
-.monitor-map { background-color: var(--canvas); border-radius: 8px; }
-.monitor-tile { background-color: var(--surface-raised); border-radius: 4px; }
+.settings-nav-heading { color:var(--text-secondary); font-size:13px; font-weight: 600; padding: 8px 0px 0px; }
+.monitor-map { border:1px solid var(--border); background-color: var(--canvas); border-radius: 8px; }
+.monitor-tile { border:1px solid var(--accent); background-color: var(--surface-selected); border-radius: 4px; }
 .monitor-tile text { text-align: center; }
 .wallpaper-frame { background-color: #000000; border-radius: 10px; }
-.settings-footer { background-color: var(--surface-raised); }
+.settings-footer { border-top:1px solid var(--border); background-color: var(--surface-raised); }
 ";
 
 struct Page {
@@ -111,8 +134,8 @@ const PAGES: &[Page] = &[
     },
     Page {
         title: "Input & devices",
-        fields: &["compositor.input", "compositor.device"],
-        hint: "Choose a device for each override. Later matching overrides take precedence.",
+        fields: &[],
+        hint: "",
     },
     Page {
         title: "Keyboard",
@@ -155,8 +178,8 @@ const PAGES: &[Page] = &[
     },
     Page {
         title: "Quick settings",
-        fields: &["quick_settings"],
-        hint: "Leave both Night Light times empty for manual mode.",
+        fields: &[],
+        hint: "",
     },
     Page {
         title: "Startup & dock",
@@ -172,6 +195,11 @@ const PAGES: &[Page] = &[
         title: "Updates",
         fields: &["updates"],
         hint: "Checks periodically for newer Knave releases and notifies once per version. The release channel comes from the install record.",
+    },
+    Page {
+        title: "Review changes",
+        fields: &[],
+        hint: "Review pending settings before applying them. Revert discards all pending edits.",
     },
 ];
 
@@ -196,8 +224,8 @@ const BAR_TABS: &[(&str, &[&str])] = &[
 ];
 
 const RULE_TABS: &[(&str, &[&str])] = &[
-    ("By application", &["compositor.window_rules.application"]),
-    ("By window title or ID", &["compositor.window_rules.rule"]),
+    ("App-wide rules", &["compositor.window_rules.application"]),
+    ("Specific windows", &["compositor.window_rules.rule"]),
 ];
 
 const TILING_TAB: usize = 1;
@@ -256,7 +284,10 @@ struct Settings {
     baseline: Value,
     draft: Value,
     layout_defaults: config::LayoutDefaults,
-    compact_layout: bool,
+
+    column_width: f32,
+    filter: String,
+    module_pick: Option<u64>,
     layout_size_preview: Option<u8>,
     edits: HashMap<Path, Edit>,
     expanded: HashSet<Path>,
@@ -267,11 +298,16 @@ struct Settings {
     browser: Option<wallpaper::Browser>,
     import: Option<wallpaper::Import>,
     preview: Option<(String, Result<UiImage, String>)>,
+    logo_dark: Option<UiImage>,
+    logo_light: Option<UiImage>,
+    logo_theme: Theme,
     app_id: String,
     /// Names reported by `knave devices`; `None` when detection failed.
     devices: Option<Vec<String>>,
     catalog: knave_apps::Catalog,
     picker: Option<apps::Picker>,
+    input_tab: usize,
+    system_preview: bool,
     display_tab: usize,
     displays: Option<Vec<displays::Display>>,
     window_tab: usize,
@@ -290,7 +326,10 @@ impl Settings {
             baseline: defaults.clone(),
             draft: defaults,
             layout_defaults: config::LayoutDefaults::default(),
-            compact_layout: false,
+
+            column_width: 758.,
+            filter: String::new(),
+            module_pick: None,
             layout_size_preview: None,
             edits: HashMap::new(),
             expanded: HashSet::new(),
@@ -301,10 +340,15 @@ impl Settings {
             browser: None,
             import: None,
             preview: None,
+            logo_dark: load_logo(false),
+            logo_light: load_logo(true),
+            logo_theme: Theme::Dark,
             app_id: String::new(),
             devices: None,
             catalog: knave_apps::Catalog::load().unwrap_or_default(),
             picker: None,
+            input_tab: 0,
+            system_preview: false,
             display_tab: 0,
             displays: None,
             window_tab: 0,
@@ -320,6 +364,7 @@ impl Settings {
     }
 
     fn load(&mut self) {
+        self.module_pick = None;
         match config::load(&self.file) {
             Ok(snapshot) => {
                 self.baseline = snapshot.values.clone();
@@ -327,6 +372,7 @@ impl Settings {
                 self.layout_defaults = snapshot.layout_defaults;
                 self.layout_size_preview = None;
                 self.edits.clear();
+                self.expanded.clear();
                 self.import = None;
                 self.preview = None;
                 self.loaded = true;
@@ -365,6 +411,7 @@ impl Settings {
             environment.validate()?;
         }
         let mut draft = self.draft.clone();
+        validate_shortcut_conflicts(&self.baseline, &draft)?;
         let imported = self
             .import
             .as_ref()
@@ -416,6 +463,57 @@ impl Settings {
             }
             Err(error) => format!("Settings saved. Could not run knave reload: {error}"),
         })
+    }
+
+    fn review_view(&mut self) -> Vec<Element> {
+        let changes = changed_values(&self.baseline, &self.draft, Vec::new());
+        let mut rows = Vec::new();
+        if self.import.is_some() {
+            rows.push(review_row(
+                78010,
+                "Wallpaper",
+                "Wallpaper selection changed",
+                UNDO_IMPORT,
+            ));
+        }
+        if self.environment.as_ref().is_ok_and(|e| e.changed()) {
+            rows.push(review_row(
+                78020,
+                "Session variables",
+                "Environment file changed",
+                UNDO_ENV,
+            ));
+        }
+        if changes.is_empty() && rows.is_empty() {
+            rows.push(text(72, "All settings are up to date."));
+        }
+        rows.extend(
+            changes
+                .into_iter()
+                .enumerate()
+                .map(|(index, (key, before, after))| {
+                    let undo = 130_000 + index as u64;
+                    let label = key
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .rev()
+                        .filter_map(|part| match part {
+                            forms::Part::Key(name) => Some(forms::title(name)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    self.actions.insert(ElementId(undo), Op::Undo(key));
+                    review_row(
+                        100_000 + index as u64 * 4,
+                        &label,
+                        &format!("{before}  →  {after}"),
+                        undo,
+                    )
+                }),
+        );
+        vec![card(70, "Pending changes", rows)]
     }
 
     fn device_names(&mut self) {
@@ -532,12 +630,13 @@ impl Settings {
         Ok(vec![
             Element::new(34, Widget::Panel)
                 .class("wallpaper-frame")
-                .layout(Layout::new().max_width(544.0).height(Length::Px(305.0)))
+                .layout(Layout::new().height(Length::Px((self.column_width - 36.) * 0.375)))
                 .children(image.into_iter().collect()),
-            text(35, message),
             Element::new(36, Widget::Panel)
-                .layout(Layout::new().flow(Flow::Row))
+                .class("plain")
+                .layout(Layout::new().flow(Flow::Row).align(Align::Center))
                 .children(vec![
+                    text(35, message),
                     footer_button(BROWSE, "Import wallpaper…", ButtonVariant::Secondary)
                         .layout(Layout::new().width(Length::Auto).min_width(176.0)),
                     default,
@@ -563,32 +662,25 @@ impl Settings {
             )
         } else if self.loaded {
             let mut content = Vec::new();
-            if !page.hint.is_empty() {
-                content.push(text(30, page.hint));
+            if page.title == "Review changes" {
+                content.extend(self.review_view());
             }
+
             if page.title == "Environment" {
                 content.extend(self.environment_view()?);
             }
-            if page.title == "Input & devices" {
-                match self.devices.as_deref() {
-                    None => content.push(text(
-                        31,
-                        "Input devices are unavailable. Enter a device name; * and ? match patterns.",
-                    )),
-                    Some([]) => content.push(text(31, "No input devices reported.")),
-                    Some(_) => {}
-                }
-            }
             let mut fields = page.fields;
+            if page.title == "Input & devices" {
+                let input_tabs: &[(&str, &[&str])] = &[
+                    ("Defaults", &["compositor.input"]),
+                    ("Device rules", &["compositor.device"]),
+                ];
+                content.push(tabs(87, INPUT_TAB, input_tabs, self.input_tab));
+                fields = input_tabs[self.input_tab].1;
+            }
             if page.title == "Display" {
                 fields = DISPLAY_TABS[self.display_tab].1;
-                content.push(tabs(
-                    84,
-                    DISPLAY_TAB,
-                    DISPLAY_TABS.len(),
-                    DISPLAY_TABS,
-                    self.display_tab,
-                ));
+                content.push(tabs(84, DISPLAY_TAB, DISPLAY_TABS, self.display_tab));
             }
             let mirrored = get(&self.draft, &path("compositor.output.mirror"))
                 .and_then(Value::as_bool)
@@ -629,31 +721,28 @@ impl Settings {
             }
             if page.title == "Status bar" {
                 fields = BAR_TABS[self.bar_tab].1;
-                content.push(tabs(83, BAR_TAB, BAR_TABS.len(), BAR_TABS, self.bar_tab));
-                content.push(text(32,match self.bar_tab {
-                    1=>"Choose a section to move a module. Up and Down change its order within that section.",
-                    2=>"These items appear together in the System module. Add System under Layout to show them.",
-                    _=>"Autohide reveals the bar when the pointer reaches the selected edge.",
-                }));
+                content.push(tabs(83, BAR_TAB, BAR_TABS, self.bar_tab));
+                if self.bar_tab != 0 {
+                    content.push(forms::bar_preview(&self.draft));
+                    if self.system_preview {
+                        content.push(forms::indicator_preview(&self.draft));
+                    }
+                }
             }
             if page.title == "Windows" {
                 fields = WINDOW_TABS[self.window_tab].1;
-                content.push(tabs(81, WINDOW_TAB, 3, WINDOW_TABS, self.window_tab));
-                if self.window_tab == 0 {
-                    content.push(text(33,"When titlebars are off, GTK action buttons default to none unless decoupled below."));
-                } else if self.window_tab == TILING_TAB {
-                    content.push(text(33, "Set the default tiling layout for workspaces."));
+                content.push(tabs(81, WINDOW_TAB, WINDOW_TABS, self.window_tab));
+                if self.window_tab == TILING_TAB {
                     content.push(layout::editor(
                         &self.draft,
                         self.layout_defaults.values,
-                        self.compact_layout,
                         self.layout_size_preview,
                     )?);
                 }
             }
             if page.title == "Window rules" {
                 fields = RULE_TABS[self.rule_tab].1;
-                content.push(tabs(82, RULE_TAB, 2, RULE_TABS, self.rule_tab));
+                content.push(tabs(82, RULE_TAB, RULE_TABS, self.rule_tab));
             }
             if page.title == "Startup & dock" {
                 content.extend([apps::List::Startup, apps::List::Dock].map(|list| {
@@ -693,12 +782,11 @@ impl Settings {
                 devices: self.devices.as_deref(),
                 displays: self.displays.as_deref().unwrap_or_default(),
             };
-            if page.title == "Display" && self.display_tab == 0 {
-                let (mirror, extended) = fields.split_at(1);
-                content.extend(form.fields(mirror)?);
-                if mirrored {
-                    content.push(text(40, "Mirrored displays share the primary display’s workspace. Turn off mirroring to edit the extended layout."));
-                }
+            if page.title == "Quick settings" {
+                content.extend(form.quick_settings()?);
+            } else if page.title == "Windows" && self.window_tab == WINDOW_TABS.len() - 1 {
+                content.push(form.effects_matrix()?);
+            } else if page.title == "Display" && self.display_tab == 0 {
                 content.push(displays::inventory(
                     self.displays.as_deref(),
                     &self.draft,
@@ -706,29 +794,273 @@ impl Settings {
                     form.actions,
                     mirrored,
                 ));
-                if !mirrored {
-                    content.extend(form.fields(extended)?);
+                let single = self.displays.as_deref().and_then(|d| {
+                    if let [display] = d {
+                        Some(display)
+                    } else {
+                        None
+                    }
+                });
+                let settings = single
+                    .map(|d| format!("{} settings", d.label()))
+                    .unwrap_or_else(|| "Display settings".into());
+                let mut scale = form.preset(
+                    fields[2],
+                    "Scale",
+                    vec![
+                        ("1", Value::Float(1.)),
+                        ("1.25", Value::Float(1.25)),
+                        ("1.5", Value::Float(1.5)),
+                        ("2", Value::Float(2.)),
+                    ],
+                )?;
+                if let Some(d) = single {
+                    scale.push(
+                        text(
+                            76202,
+                            format!("Applies to {} unless overridden by a rule.", d.name),
+                        )
+                        .class("muted"),
+                    );
                 }
+                content.push(card(76204, &settings, scale));
+                let mut defaults =
+                    form.fields(if mirrored { &fields[..1] } else { &fields[..2] })?;
+                if mirrored {
+                    defaults.push(text(40,"Mirrored displays share the primary display’s workspace. Turn off mirroring to edit the extended layout."));
+                }
+                content.push(card(76206, "Arrangement defaults", defaults));
             } else {
-                content.extend(form.fields(fields)?);
+                match (page.title, self.bar_tab, self.window_tab) {
+                    ("Appearance", _, _) => {
+                        content.extend(form.fields(fields)?);
+                        let theme = &self.draft["appearance"]["theme"];
+                        let values = ["mode", "chroma", "contrast"]
+                            .map(|key| forms::title(theme[key].as_str().unwrap_or_default()));
+                        content.push(
+                            Element::new(77000, Widget::Panel)
+                                .class("monitor-map")
+                                .layout(Layout::new().padding(16.))
+                                .children(vec![text(
+                                    77001,
+                                    format!("Preview: {}", values.join(" · ")),
+                                )]),
+                        );
+                    }
+                    ("Gestures", _, _) => {
+                        content.push(form.gestures()?);
+                        content.extend(form.fields(fields)?);
+                    }
+                    ("Input & devices", _, _) if self.input_tab == 0 => {
+                        content.push(card(
+                            77000,
+                            "Pointer",
+                            form.fields(&[
+                                "compositor.input.mouse_natural_scroll",
+                                "compositor.input.focus_follows_mouse",
+                            ])?,
+                        ));
+                        content.push(card(
+                            77002,
+                            "Touchpad",
+                            form.fields(&[
+                                "compositor.input.tap_to_click",
+                                "compositor.input.touchpad_natural_scroll",
+                            ])?,
+                        ));
+                        content.push(card(
+                            77004,
+                            "Virtual devices",
+                            form.fields(&[
+                                "compositor.input.allow_virtual_keyboard",
+                                "compositor.input.allow_virtual_pointer",
+                            ])?,
+                        ));
+                    }
+                    ("Notifications", _, _) => {
+                        let mut routing = vec!["notifications.banner_monitor"];
+                        if self.draft["notifications"]["banner_monitor"].as_str() == Some("outputs")
+                        {
+                            routing.push("notifications.banner_outputs");
+                        }
+                        routing.push("notifications.max_banner_outputs");
+                        content.push(card(77000, "Banner routing", form.fields(&routing)?));
+                        let mut policies = form.fields(&["notifications.app"])?;
+                        policies[0].children.insert(
+                            1,
+                            Element::new(38, Widget::Panel)
+                                .class("settings-row")
+                                .layout(Layout::new().flow(Flow::Row))
+                                .children(vec![
+                                    Element::new(
+                                        POLICY_INPUT,
+                                        Widget::TextInput(
+                                            TextEdit::new(&self.app_id)?
+                                                .with_placeholder("Application ID")?,
+                                        ),
+                                    ),
+                                    small_button(
+                                        POLICY_ADD,
+                                        "Add policy",
+                                        ButtonVariant::Secondary,
+                                    ),
+                                ]),
+                        );
+                        content.extend(policies);
+                        content.push(card(
+                            77002,
+                            "Banners & history",
+                            form.fields(&[
+                                "notifications.enabled",
+                                "notifications.banner_timeout_ms",
+                                "notifications.max_banners",
+                                "notifications.critical_in_dnd",
+                                "notifications.history_days",
+                                "notifications.history_limit",
+                            ])?,
+                        ));
+                    }
+                    ("Status bar", 1, _) => content.extend(forms::module_editor(
+                        &self.draft,
+                        form.actions,
+                        self.module_pick,
+                        self.column_width,
+                    )?),
+                    ("Status bar", 0, _) => {
+                        content.push(card(77000, "Placement", form.fields(fields)?))
+                    }
+                    ("Windows", _, 0) => {
+                        content.push(card(77000, "Titlebars", form.fields(&fields[..2])?));
+                        content.push(card(77002, "Focus & switching", form.fields(&fields[2..])?));
+                    }
+                    ("Windows", _, 3 | 4) => {
+                        let mut rows = form.fields(&fields[..2])?;
+                        let opacity = self
+                            .edits
+                            .get(&path(fields[0]))
+                            .and_then(|edit| edit.text.parse::<f32>().ok())
+                            .or_else(|| {
+                                get(&self.draft, &path(fields[0]))
+                                    .and_then(Value::as_integer)
+                                    .map(|v| v as f32)
+                            })
+                            .unwrap_or(100.);
+                        rows.insert(
+                            0,
+                            Element::new(78100, Widget::Panel)
+                                .class("monitor-map")
+                                .layout(Layout::new().padding(16.).align(Align::Center))
+                                .children(vec![
+                                    Element::new(78101, Widget::Panel)
+                                        .class("monitor-tile")
+                                        .style(Style {
+                                            opacity: (opacity / 100.).clamp(0., 1.),
+                                            ..Default::default()
+                                        })
+                                        .layout(
+                                            Layout::new()
+                                                .width(Length::Px(260.))
+                                                .height(Length::Px(115.))
+                                                .justify(Justify::Center),
+                                        )
+                                        .children(vec![text(78102, "Sample window")]),
+                                ]),
+                        );
+                        content.push(card(
+                            77000,
+                            if self.window_tab == 3 {
+                                "Active window preview"
+                            } else {
+                                "Inactive window preview"
+                            },
+                            rows,
+                        ));
+                        content.extend(form.fields(&fields[2..])?);
+                    }
+                    ("Keyboard", _, _) => {
+                        let mut typing = form.preset(
+                            fields[0],
+                            "Keyboard layout",
+                            [
+                                ("System default", ""),
+                                ("English (US)", "us"),
+                                ("English (UK)", "gb"),
+                                ("Nepali", "np"),
+                                ("Hindi", "in"),
+                                ("French", "fr"),
+                                ("German", "de"),
+                                ("Spanish", "es"),
+                                ("Japanese", "jp"),
+                            ]
+                            .into_iter()
+                            .map(|(name, code)| (name, Value::String(code.into())))
+                            .collect(),
+                        )?;
+                        typing.extend(
+                            form.preset(
+                                fields[1],
+                                "Key arrangement",
+                                [
+                                    ("Default", ""),
+                                    ("Dvorak", "dvorak"),
+                                    ("Colemak", "colemak"),
+                                    ("International", "intl"),
+                                ]
+                                .into_iter()
+                                .map(|(name, code)| (name, Value::String(code.into())))
+                                .collect(),
+                            )?,
+                        );
+                        typing.extend(form.fields(&fields[2..3])?);
+                        content.push(card(77000, "Typing", typing));
+                        content.push(card(77002, "Key repeat", form.fields(&fields[3..])?));
+                    }
+                    ("Accessibility", _, _) => {
+                        content.push(card(77000, "Motion", form.fields(fields)?));
+                        content.push(card(
+                            77002,
+                            "Visual appearance",
+                            vec![forms::row(
+                                &path("open-theme"),
+                                "Theme and contrast",
+                                small_button(
+                                    OPEN_APPEARANCE,
+                                    "Open Appearance",
+                                    ButtonVariant::Secondary,
+                                ),
+                            )],
+                        ));
+                    }
+                    ("Screen lock", _, _) => {
+                        content.push(card(77000, "Inactivity", form.fields(fields)?))
+                    }
+                    ("Display", _, _) if self.display_tab == 2 => {
+                        let mut wallpaper = content.split_off(1);
+                        wallpaper.extend(form.fields(fields)?);
+                        content.push(card(77000, "Desktop wallpaper", wallpaper));
+                    }
+                    ("Shortcuts", _, _) => {
+                        content.push(card(77000, "Modifier key", form.fields(&fields[..1])?));
+                        content.extend(form.fields(&fields[1..])?);
+                    }
+                    _ => content.extend(form.fields(fields)?),
+                }
+            }
+            if !page.hint.is_empty()
+                && !matches!(
+                    page.title,
+                    "Review changes"
+                        | "Window rules"
+                        | "Shortcuts"
+                        | "Appearance"
+                        | "Accessibility"
+                        | "Gestures"
+                )
+            {
+                content.push(text(30, page.hint).class("muted"));
             }
             if page.title == "Workspaces" && !mirrored {
                 content.push(form.workspace_policies()?);
-            }
-            if page.title == "Notifications" {
-                content.push(text(37, "Add a policy by application ID"));
-                content.push(
-                    Element::new(38, Widget::Panel)
-                        .layout(Layout::new().flow(Flow::Row))
-                        .children(vec![
-                            input(POLICY_INPUT, &self.app_id)?,
-                            Element::action_button(
-                                POLICY_ADD,
-                                "Add policy",
-                                ButtonVariant::Secondary,
-                            ),
-                        ]),
-                );
             }
             (
                 page.title,
@@ -751,32 +1083,80 @@ impl Settings {
                 500,
             )
         };
-        let navigation = PAGES
-            .iter()
-            .enumerate()
-            .flat_map(|(index, page)| {
-                let group = match page.title {
-                    "Appearance" => Some("Desktop"),
-                    "Input & devices" => Some("Input"),
-                    "Notifications" => Some("System"),
-                    _ => None,
-                };
-                let mut element = Element::new(
-                    NAV + index as u64,
-                    Widget::Selectable {
-                        label: page.title.into(),
-                        selected: self.page == index && !browsing,
-                    },
-                );
-                element.enabled = self.loaded;
-                group
-                    .map(|label| text(910 + index as u64, label).class("settings-nav-heading"))
-                    .into_iter()
-                    .chain(std::iter::once(element))
-            })
-            .collect::<Vec<_>>();
-        let mut save = footer_button(SAVE, "Save & reload", ButtonVariant::Primary);
-        save.enabled = self.loaded;
+        let query = self.filter.trim().to_lowercase();
+        let mut navigation = Vec::new();
+        let mut last = None;
+        for (index, item) in PAGES.iter().enumerate() {
+            let terms = match item.title {
+                "Display" => "arrangement wallpaper monitor scale mirror display rules resolution",
+                "Status bar" => "general layout indicators clock modules tray",
+                "Windows" => {
+                    "behavior tiling layout borders gaps active inactive windows blur shadows opacity by layout"
+                }
+                "Input & devices" => "defaults device rules mouse pointer touchpad",
+                "Window rules" => "app-wide rules specific windows",
+                "Quick settings" => "night light battery charge limit",
+                "Shortcuts" => "bindings modifier mod",
+                "Screen lock" => "inactivity timers",
+                "Appearance" => "theme color contrast",
+                "Startup & dock" => "session login apps",
+                _ => "",
+            };
+            if !format!("{} {} {}", item.title, terms, item.fields.join(" "))
+                .to_lowercase()
+                .contains(&query)
+            {
+                continue;
+            }
+            let group = section(index);
+            if last != Some(group) {
+                navigation.push(text(910 + index as u64, group).class("settings-nav-heading"));
+                last = Some(group);
+            }
+            let mut button = Element::new(
+                NAV + index as u64,
+                Widget::Selectable {
+                    label: item.title.into(),
+                    selected: self.page == index && !browsing,
+                },
+            )
+            .layout(Layout::new().height(Length::Px(35.)));
+            button.enabled = self.loaded;
+            navigation.push(button);
+        }
+        if navigation.is_empty() {
+            navigation.push(text(940, "No matching pages."));
+        }
+        let filter = match self.scene.widget(ElementId(FILTER)) {
+            Some(Widget::TextInput(edit)) if edit.text() == self.filter => edit.clone(),
+            _ => TextEdit::new(&self.filter)?.with_placeholder("Filter pages")?,
+        };
+        let mut pending = self.draft.clone();
+        let mut invalid = 0;
+        for (key, edit) in &self.edits {
+            match edit.value() {
+                Ok(value) => set(&mut pending, key, value),
+                Err(_) => invalid += 1,
+            }
+        }
+        let count = changed_values(&self.baseline, &pending, vec![]).len()
+            + invalid
+            + usize::from(self.import.is_some())
+            + usize::from(self.environment.as_ref().is_ok_and(|e| e.changed()));
+        let dirty = count > 0;
+        let review = page.title == "Review changes";
+        let caption = if review {
+            "Apply changes".to_string()
+        } else if dirty {
+            format!("Review changes ({count})")
+        } else {
+            "Review changes".into()
+        };
+        let mut save = footer_button(SAVE, &caption, ButtonVariant::Primary)
+            .layout(Layout::new().width(Length::Px(205.)));
+        save.enabled = self.loaded && dirty;
+        let mut revert = small_button(REVERT, "Revert", ButtonVariant::Ghost);
+        revert.enabled = dirty || !self.loaded;
         let footer_buttons = if self.picker.is_some() {
             vec![footer_button(
                 apps::CANCEL,
@@ -790,55 +1170,100 @@ impl Settings {
                 ButtonVariant::Secondary,
             )]
         } else {
-            vec![footer_button(REVERT, "Revert", ButtonVariant::Ghost), save]
+            vec![revert, save]
         };
-        let root = Element::new(900, Widget::Panel)
-            .layout(Layout::new().height(Length::Fill).gap(0.0))
-            .children(vec![
-                Element::new(901, Widget::Panel)
-                    .layout(Layout::new().flow(Flow::Row).height(Length::Fill).gap(0.0))
-                    .children(vec![
-                        Element::new(902, Widget::Scroll)
-                            .class("settings-nav")
-                            .layout(
-                                Layout::new()
-                                    .width(Length::Px(218.0))
-                                    .height(Length::Fill)
-                                    .padding(16.0)
-                                    .gap(6.0),
-                            )
-                            .children(
-                                std::iter::once(Element::heading(
-                                    903,
-                                    "Knave Settings",
-                                    HeadingLevel::H2,
-                                ))
-                                .chain(navigation)
-                                .collect(),
-                            ),
-                        Element::new(904, Widget::Panel)
-                            .layout(Layout::new().height(Length::Fill).padding(22.0))
-                            .children(vec![
-                                Element::heading(905, heading, HeadingLevel::H1),
-                                Element::new(scroll, Widget::Scroll)
-                                    .layout(Layout::new().height(Length::Fill).gap(12.0))
-                                    .children(content),
-                            ]),
-                    ]),
-                Element::new(906, Widget::Panel)
-                    .class("settings-footer")
-                    .layout(
-                        Layout::new()
-                            .flow(Flow::Row)
-                            .padding(10.0)
-                            .align(Align::Center),
-                    )
-                    .children(
-                        std::iter::once(text(STATUS, &self.status))
-                            .chain(footer_buttons)
-                            .collect(),
+        let logo = if self.logo_theme == Theme::Light {
+            self.logo_light.as_ref().or(self.logo_dark.as_ref())
+        } else {
+            self.logo_dark.as_ref().or(self.logo_light.as_ref())
+        };
+        let mut header = Vec::with_capacity(2);
+        if let Some(logo) = logo.cloned() {
+            header.push(
+                Element::new(
+                    BRAND_LOGO,
+                    Widget::Image(
+                        logo,
+                        ImageStyle {
+                            fit: ImageFit::Contain,
+                            ..Default::default()
+                        },
                     ),
+                )
+                .layout(Layout::new().width(Length::Px(24.)).height(Length::Px(24.))),
+            );
+        }
+        header.push(Element::heading(903, "Knave Settings", HeadingLevel::H3));
+        let sidebar = Element::new(941, Widget::Panel)
+            .layout(
+                Layout::new()
+                    .width(Length::Px(210.))
+                    .height(Length::Fill)
+                    .padding(13.)
+                    .gap(12.),
+            )
+            .children(vec![
+                Element::new(942, Widget::Panel)
+                    .layout(Layout::new().flow(Flow::Row).align(Align::Center))
+                    .children(header),
+                Element::new(FILTER, Widget::TextInput(filter)),
+                Element::new(902, Widget::Scroll)
+                    .class("settings-nav")
+                    .layout(Layout::new().height(Length::Fill).gap(3.))
+                    .children(navigation),
             ]);
+        let mut body = vec![
+            Element::new(944, Widget::Panel)
+                .layout(Layout::new().gap(3.))
+                .children(vec![
+                    text(945, section(self.page)).class("muted"),
+                    Element::heading(905, heading, HeadingLevel::H1),
+                ]),
+        ];
+        body.extend(content);
+        let column = Element::new(904, Widget::Panel)
+            .layout(Layout::new().max_width(818.).gap(15.))
+            .children(body);
+        let workspace = Element::new(scroll, Widget::Scroll)
+            .layout(
+                Layout::new()
+                    .height(Length::Fill)
+                    .padding(30.)
+                    .align(Align::Center),
+            )
+            .children(vec![column]);
+        let status = if dirty && self.status.is_empty() {
+            "Unsaved changes"
+        } else {
+            &self.status
+        };
+        let footer = Element::new(906, Widget::Panel)
+            .class("settings-footer")
+            .layout(
+                Layout::new()
+                    .flow(Flow::Row)
+                    .padding(10.)
+                    .align(Align::Center),
+            )
+            .children(
+                std::iter::once(text(STATUS, status).class("muted"))
+                    .chain(footer_buttons)
+                    .collect(),
+            );
+        let mut root = Element::new(900, Widget::Panel)
+            .layout(Layout::new().flow(Flow::Row).height(Length::Fill).gap(0.))
+            .children(vec![
+                sidebar,
+                Element::new(901, Widget::Panel)
+                    .layout(Layout::new().height(Length::Fill).gap(0.))
+                    .children(vec![workspace, footer]),
+            ]);
+        // Keep the caret and selection when an edit refreshes dependent controls.
+        if let Some(id) = self.scene.focus()
+            && let Some(Widget::TextInput(edit)) = self.scene.widget(id)
+        {
+            preserve_selection(&mut root, id, edit);
+        }
         self.scene.replace(root)?;
         Ok(())
     }
@@ -875,6 +1300,7 @@ impl Settings {
     }
 
     fn form_action(&mut self, action: Action, op: Op) -> config::Result<bool> {
+        self.status.clear();
         match (action, op) {
             (
                 Action::TextChanged(_, text) | Action::Cut { text, .. },
@@ -888,7 +1314,7 @@ impl Settings {
                         optional,
                     },
                 );
-                return Ok(false);
+                return Ok(true);
             }
             (Action::Toggled(_, checked), Op::Toggle(path)) => {
                 set(&mut self.draft, &path, Some(Value::Boolean(checked)))
@@ -903,15 +1329,63 @@ impl Settings {
                     set(&mut self.draft, &path, None);
                 }
             }
-            (Action::Selected(_, index), Op::AddBarItem(group, values)) => {
-                if let Some(value) = values.get(index as usize) {
-                    forms::place_bar_item(&mut self.draft, &group, value)?;
+            (Action::Selected(_, choice), Op::Preset(field, values)) => {
+                if let Some(value) = values.get(choice as usize) {
+                    self.expanded.remove(&field);
+                    self.edits.remove(&field);
+                    set(&mut self.draft, &field, Some(value.clone()));
+                } else {
+                    self.expanded.insert(field);
                 }
             }
-            (Action::Selected(_, index), Op::BarSection(value)) => {
-                if let Some(group) = forms::BAR_GROUPS.get(index as usize) {
-                    forms::place_bar_item(&mut self.draft, group, &value)?;
+            (Action::ValueCommitted(_, value), Op::Temperature) => {
+                set(
+                    &mut self.draft,
+                    &path("quick_settings.night_light.temperature"),
+                    Some(Value::Integer(value.round() as i64)),
+                );
+            }
+            (Action::Selected(_, choice), Op::Swipe(direction, action)) => {
+                self.flush_edits()?;
+                let bindings = get_mut(&mut self.draft, &path("compositor.gesture.bind"))
+                    .and_then(Value::as_array_mut)
+                    .ok_or("Missing gesture bindings")?;
+                let next = Value::String(if choice == 0 { action } else { "none" }.into());
+                if let Some(binding) = bindings
+                    .iter_mut()
+                    .rev()
+                    .find(|b| forms::swipe_matches(b, direction))
+                {
+                    binding["action"] = next;
+                } else if choice != 0 {
+                    bindings.push(Value::Table(toml::Table::from_iter([
+                        ("fingers".into(), Value::Integer(3)),
+                        ("direction".into(), direction.into()),
+                        ("action".into(), next),
+                    ])));
                 }
+            }
+            (Action::Toggled(_, checked), Op::Indicator(name)) => {
+                let items = get_mut(&mut self.draft, &path("shell.bar.system.items"))
+                    .and_then(Value::as_array_mut)
+                    .ok_or("Missing indicators")?;
+                items.retain(|v| v.as_str() != Some(&name));
+                if checked {
+                    items.push(Value::String(name));
+                }
+            }
+            (Action::Drop { payload, .. }, Op::BarDrop(group, index)) => {
+                self.drop_bar_module(payload, &group, index)?
+            }
+            (Action::Drop { payload, .. }, Op::PickModule(target)) => {
+                if let Some(key) = forms::BAR_GROUPS.get((target / 1_000_000) as usize) {
+                    self.drop_bar_module(payload, key, (target % 1_000_000 - 1) as usize)?;
+                } else {
+                    self.drop_bar_module(payload, "palette", 0)?;
+                }
+            }
+            (Action::Activated(_), Op::PickModule(payload)) => {
+                self.module_pick = (self.module_pick != Some(payload)).then_some(payload);
             }
             (Action::Selected(_, index), Op::Choose(path, options)) => {
                 if let Some(value) = options.get(index as usize) {
@@ -948,6 +1422,23 @@ impl Settings {
                         Value::Table(toml::Table::from_iter([("name".into(), name.into())]));
                     self.add_list_item(rules, entry);
                 }
+            }
+            (Action::Selected(_, index), Op::AddDevice(devices)) => {
+                if let Some(name) = devices.get(index as usize) {
+                    self.add_list_item(
+                        path("compositor.device"),
+                        Value::Table(toml::Table::from_iter([(
+                            "name".into(),
+                            name.clone().into(),
+                        )])),
+                    );
+                }
+            }
+            (Action::Activated(_), Op::Undo(path)) => {
+                let value = get(&self.baseline, &path).cloned();
+                set(&mut self.draft, &path, value);
+                self.edits.retain(|key, _| !key.starts_with(&path));
+                self.expanded.retain(|key| !key.starts_with(&path));
             }
             (Action::Activated(_), Op::Add(path, value)) => self.add_list_item(path, value),
             (Action::Activated(_), Op::Remove(path)) => {
@@ -1002,7 +1493,7 @@ impl Settings {
                         variable.value = text;
                     }
                 }
-                return Ok(false);
+                return Ok(true);
             }
             (Action::Activated(_), Op::EnvAdd) => {
                 if let Ok(environment) = &mut self.environment {
@@ -1019,6 +1510,73 @@ impl Settings {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn drop_bar_module(
+        &mut self,
+        payload: u64,
+        target_group: &str,
+        target_index: usize,
+    ) -> config::Result<()> {
+        self.module_pick = None;
+        let source_group = (payload / 1_000_000) as usize;
+        let source_index = (payload % 1_000_000).saturating_sub(1) as usize;
+        if target_group == "palette" {
+            if let Some(source_key) = forms::BAR_GROUPS.get(source_group) {
+                let items = get_mut(&mut self.draft, &path(source_key))
+                    .and_then(Value::as_array_mut)
+                    .ok_or("Missing status bar section")?;
+                if source_index < items.len() {
+                    items.remove(source_index);
+                }
+            }
+            return Ok(());
+        }
+        if source_group == 3 {
+            let Some(&module) = forms::MODULES.get(source_index) else {
+                return Ok(());
+            };
+            if let Some(existing) = forms::module_source(&self.draft, module) {
+                return self.drop_bar_module(existing, target_group, target_index);
+            }
+            let value = Value::String(module.into());
+            if !forms::BAR_GROUPS.contains(&target_group) {
+                return Ok(());
+            }
+            let items = get_mut(&mut self.draft, &path(target_group))
+                .and_then(Value::as_array_mut)
+                .ok_or("Missing status bar section")?;
+            items.insert(target_index.min(items.len()), value);
+            return Ok(());
+        }
+        let Some(source_key) = forms::BAR_GROUPS.get(source_group) else {
+            return Ok(());
+        };
+        if !forms::BAR_GROUPS.contains(&target_group) {
+            return Ok(());
+        }
+        let source_path = path(source_key);
+        let Some(source_items) =
+            get_mut(&mut self.draft, &source_path).and_then(Value::as_array_mut)
+        else {
+            return Ok(());
+        };
+        if source_index >= source_items.len() {
+            return Ok(());
+        }
+        let value = source_items.remove(source_index);
+        let target_path = path(target_group);
+        let target_items = get_mut(&mut self.draft, &target_path)
+            .and_then(Value::as_array_mut)
+            .ok_or("Missing status bar section")?;
+        let index = if *source_key == target_group && source_index < target_index {
+            target_index.saturating_sub(1)
+        } else {
+            target_index
+        }
+        .min(target_items.len());
+        target_items.insert(index, value);
+        Ok(())
     }
 
     fn environment_view(&mut self) -> config::Result<Vec<Element>> {
@@ -1041,7 +1599,7 @@ impl Settings {
                 .class("settings-row")
                 .layout(Layout::new().flow(Flow::Row).align(Align::Center))
                 .children(vec![
-                    Element::heading(52, "Environment variables", HeadingLevel::H2),
+                    Element::heading(52, "Session variables", HeadingLevel::H2),
                     footer_button(add, "Add variable", ButtonVariant::Secondary),
                 ]),
             text(53, format!("Saved in {}", environment.path.display())),
@@ -1095,6 +1653,11 @@ impl Settings {
             return self.form_action(action, op);
         }
         match action {
+            Action::TextChanged(_, text) | Action::Cut { text, .. } if id.0 == FILTER => {
+                self.filter = text;
+                return Ok(true);
+            }
+            Action::Toggled(_, _) if id.0 == NIGHT_SCHEDULE => {}
             Action::TextChanged(_, text) | Action::Cut { text, .. } if id.0 == apps::SEARCH => {
                 if let Some(picker) = &mut self.picker {
                     picker.query = text;
@@ -1116,7 +1679,53 @@ impl Settings {
         }
         self.status.clear();
         match id.0 {
-            SAVE => self.status = self.save()?,
+            SAVE => {
+                if PAGES[self.page].title == "Review changes" {
+                    self.status = self.save()?;
+                } else {
+                    self.flush_edits()?;
+                    self.module_pick = None;
+                    self.page = PAGES
+                        .iter()
+                        .position(|page| page.title == "Review changes")
+                        .unwrap();
+                }
+            }
+            OPEN_APPEARANCE => self.page = 0,
+            UNDO_IMPORT => self.import = None,
+            UNDO_ENV => {
+                if let Ok(env) = &mut self.environment {
+                    env.revert()
+                }
+            }
+            n if (MOVE_MODULE..=MOVE_MODULE + 6).contains(&n) => {
+                if let Some(payload) = self.module_pick.take() {
+                    let index = (payload % 1_000_000 - 1) as usize;
+                    let key = forms::BAR_GROUPS.get((payload / 1_000_000) as usize);
+                    match n - MOVE_MODULE {
+                        section @ 0..=2 => self.drop_bar_module(
+                            payload,
+                            forms::BAR_GROUPS[section as usize],
+                            usize::MAX,
+                        )?,
+                        3 | 4 => {
+                            if let Some(key) = key {
+                                self.drop_bar_module(
+                                    payload,
+                                    key,
+                                    if n == MOVE_MODULE + 3 {
+                                        index.saturating_sub(1)
+                                    } else {
+                                        index + 2
+                                    },
+                                )?;
+                            }
+                        }
+                        5 => self.drop_bar_module(payload, "palette", 0)?,
+                        _ => {}
+                    }
+                }
+            }
             REVERT => self.load(),
             BROWSE => {
                 self.browser = Some(wallpaper::Browser::open(
@@ -1181,7 +1790,28 @@ impl Settings {
                 self.window_tab = (number - WINDOW_TAB) as usize;
             }
             number if (BAR_TAB..BAR_TAB + BAR_TABS.len() as u64).contains(&number) => {
+                self.module_pick = None;
+                self.system_preview = false;
                 self.bar_tab = (number - BAR_TAB) as usize;
+            }
+            SYSTEM_PREVIEW => self.system_preview = !self.system_preview,
+            NIGHT_SCHEDULE => {
+                self.flush_edits()?;
+                let start = path("quick_settings.night_light.start");
+                let end = path("quick_settings.night_light.end");
+                let enable = get(&self.draft, &start).is_none() && get(&self.draft, &end).is_none();
+                set(
+                    &mut self.draft,
+                    &start,
+                    enable.then_some(Value::Integer(1200)),
+                );
+                set(&mut self.draft, &end, enable.then_some(Value::Integer(420)));
+            }
+            number if (INPUT_TAB..INPUT_TAB + 2).contains(&number) => {
+                self.input_tab = (number - INPUT_TAB) as usize;
+                if self.input_tab == 1 {
+                    self.device_names();
+                }
             }
             number if (RULE_TAB..RULE_TAB + RULE_TABS.len() as u64).contains(&number) => {
                 self.rule_tab = (number - RULE_TAB) as usize;
@@ -1207,7 +1837,13 @@ impl Settings {
                 }
             }
             number if (NAV..NAV + PAGES.len() as u64).contains(&number) => {
-                self.page = (number - NAV) as usize;
+                let destination = (number - NAV) as usize;
+                if PAGES[destination].title == "Review changes" {
+                    self.flush_edits()?;
+                }
+                self.module_pick = None;
+                self.system_preview = false;
+                self.page = destination;
                 self.browser = None;
                 self.picker = None;
                 if PAGES[self.page].title == "Input & devices" {
@@ -1241,13 +1877,19 @@ impl Application for Settings {
         &mut self.scene
     }
 
+    fn theme_changed(&mut self, theme: Theme) -> AppResult {
+        if self.logo_theme != theme {
+            self.logo_theme = theme;
+            self.render()?;
+        }
+        Ok(())
+    }
+
     fn resized(&mut self, ctx: &mut AppContext<'_>) -> AppResult {
-        let compact = ctx.inner_size()[0] < 920.0;
-        if compact != self.compact_layout {
-            self.compact_layout = compact;
-            if PAGES[self.page].title == "Windows" && self.window_tab == TILING_TAB {
-                self.render()?;
-            }
+        let width = (ctx.inner_size()[0] - 270.).clamp(1., 818.);
+        if width != self.column_width {
+            self.column_width = width;
+            self.render()?;
         }
         Ok(())
     }
@@ -1263,6 +1905,9 @@ impl Application for Settings {
             | Action::Selected(id, _)
             | Action::Submitted(id, _)
             | Action::Cut { id, .. } => *id,
+            Action::Drop {
+                target: Some(id), ..
+            } => *id,
             _ => return Ok(()),
         };
         match self.event(action, id) {
@@ -1276,14 +1921,66 @@ impl Application for Settings {
     }
 }
 
+fn preserve_selection(element: &mut Element, id: ElementId, edit: &TextEdit) {
+    if element.id == id
+        && let Widget::TextInput(next) = &mut element.widget
+        && next.text() == edit.text()
+    {
+        next.clone_from(edit);
+        return;
+    }
+    for child in &mut element.children {
+        preserve_selection(child, id, edit);
+    }
+}
+
+fn load_logo(light: bool) -> Option<UiImage> {
+    let svg = if light { LOGO_LIGHT_SVG } else { LOGO_DARK_SVG };
+    UiImage::from_svg(svg, 48, 48)
+}
+
 fn text(id: u64, caption: impl Into<String>) -> Element {
     Element::new(id, Widget::Text(caption.into()))
 }
 
-fn tabs(id: u64, base: u64, columns: usize, tabs: &[(&str, &[&str])], selected: usize) -> Element {
+fn review_row(id: u64, label: &str, detail: &str, undo: u64) -> Element {
     Element::new(id, Widget::Panel)
-        .class("window-tabs")
-        .layout(Layout::new().flow(Flow::Grid { columns }))
+        .class("settings-row")
+        .layout(Layout::new().flow(Flow::Row).align(Align::Center))
+        .children(vec![
+            Element::new(id + 1, Widget::Panel)
+                .class("plain")
+                .layout(Layout::new().gap(3.))
+                .children(vec![
+                    text(id + 2, label),
+                    text(id + 3, detail).class("muted"),
+                ]),
+            small_button(undo, "Undo", ButtonVariant::Secondary),
+        ])
+}
+
+fn section(page: usize) -> &'static str {
+    match page {
+        0..=5 => "Desktop",
+        6..=9 => "Input",
+        _ => "System",
+    }
+}
+
+fn card(id: u64, name: &str, rows: Vec<Element>) -> Element {
+    Element::new(id, Widget::Panel)
+        .class("settings-group")
+        .children(
+            std::iter::once(Element::heading(id + 1, name, HeadingLevel::H2))
+                .chain(rows)
+                .collect(),
+        )
+}
+
+fn tabs(id: u64, base: u64, tabs: &[(&str, &[&str])], selected: usize) -> Element {
+    Element::new(id, Widget::Panel)
+        .class("tabs")
+        .layout(Layout::new().flow(Flow::Row).gap(17.))
         .children(
             tabs.iter()
                 .enumerate()
@@ -1295,6 +1992,7 @@ fn tabs(id: u64, base: u64, columns: usize, tabs: &[(&str, &[&str])], selected: 
                             selected: index == selected,
                         },
                     )
+                    .layout(Layout::new().width(Length::Px(label.len() as f32 * 7.7 + 10.)))
                 })
                 .collect(),
         )
@@ -1312,6 +2010,68 @@ fn footer_button(id: u64, label: &str, variant: ButtonVariant) -> Element {
 
 fn input(id: u64, value: &str) -> Result<Element, UiError> {
     Ok(Element::new(id, Widget::TextInput(TextEdit::new(value)?)).class("settings-input"))
+}
+
+fn changed_values(before: &Value, after: &Value, path: Path) -> Vec<(Path, String, String)> {
+    if before == after {
+        return Vec::new();
+    }
+    if let (Some(before), Some(after)) = (before.as_table(), after.as_table()) {
+        let keys: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
+        return keys
+            .into_iter()
+            .flat_map(|key| {
+                let mut path = path.clone();
+                path.push(forms::Part::Key(key.clone()));
+                match (before.get(key), after.get(key)) {
+                    (Some(old), Some(new)) => changed_values(old, new, path),
+                    (Some(old), None) => vec![(path, old.to_string(), "Not set".into())],
+                    (None, Some(new)) => vec![(path, "Not set".into(), new.to_string())],
+                    (None, None) => Vec::new(),
+                }
+            })
+            .collect();
+    }
+    vec![(path, before.to_string(), after.to_string())]
+}
+
+fn validate_shortcut_conflicts(baseline: &Value, draft: &Value) -> config::Result<()> {
+    let before = get(baseline, &path("compositor.bind"));
+    let after = get(draft, &path("compositor.bind"));
+    let old_mod = get(baseline, &path("compositor.modkey"))
+        .and_then(Value::as_str)
+        .unwrap_or("Super");
+    let modifier = get(draft, &path("compositor.modkey"))
+        .and_then(Value::as_str)
+        .unwrap_or("Super");
+    if before == after && old_mod == modifier {
+        return Ok(());
+    }
+    let mut seen = HashSet::new();
+    if let Some(bindings) = after.and_then(Value::as_array) {
+        for binding in bindings {
+            let Some(keys) = binding.get("keys").and_then(Value::as_str) else {
+                continue;
+            };
+            let resolved = keys
+                .split('+')
+                .map(|key| {
+                    if key.eq_ignore_ascii_case("MOD") {
+                        modifier.to_ascii_uppercase()
+                    } else {
+                        key.trim().to_ascii_uppercase()
+                    }
+                })
+                .collect::<Vec<_>>();
+            let mut resolved = resolved;
+            resolved.sort();
+            let chord = resolved.join("+");
+            if !seen.insert(chord.clone()) {
+                return Err(format!("Shortcut conflict: {keys} resolves to the same key combination as another binding.").into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn browser_view(browser: &wallpaper::Browser) -> config::Result<Vec<Element>> {
@@ -1442,6 +2202,177 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sidebar_uses_bundled_knave_logo_and_follows_theme() -> AppResult {
+        for light in [false, true] {
+            let logo = load_logo(light).expect("bundled Knave logo SVG must rasterize");
+            assert_eq!((logo.width(), logo.height()), (48, 48));
+            assert!(logo.pixels().as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+        }
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        let dark_pixels = match app.scene.widget(ElementId(BRAND_LOGO)) {
+            Some(Widget::Image(image, _)) => image.pixels().to_vec(),
+            other => panic!("expected sidebar logo image, got {other:?}"),
+        };
+        app.theme_changed(Theme::Light)?;
+        let light_pixels = match app.scene.widget(ElementId(BRAND_LOGO)) {
+            Some(Widget::Image(image, _)) => image.pixels().to_vec(),
+            other => panic!("expected sidebar logo image, got {other:?}"),
+        };
+        assert_ne!(dark_pixels, light_pixels);
+        Ok(())
+    }
+
+    #[test]
+    fn review_step_flushes_edits_and_shortcut_conflicts_are_rejected() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        app.page = PAGES
+            .iter()
+            .position(|page| page.title == "Keyboard")
+            .unwrap();
+        let delay = path("compositor.keyboard.repeat_delay_ms");
+        app.edits.insert(
+            delay.clone(),
+            Edit {
+                text: "700".into(),
+                kind: forms::FieldKind::Value(Value::Integer(0)),
+                optional: false,
+            },
+        );
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+        app.action(Action::Activated(ElementId(SAVE)), &mut ctx)?;
+        assert_eq!(PAGES[app.page].title, "Review changes");
+        assert_eq!(
+            get(&app.draft, &delay).and_then(Value::as_integer),
+            Some(700)
+        );
+        assert!(!app.review_view().is_empty());
+
+        let mut draft = app.draft.clone();
+        set(
+            &mut draft,
+            &path("compositor.bind"),
+            Some(Value::Array(vec![
+                Value::Table(toml::from_str("keys='MOD+Q'\ndispatch='reload'").unwrap()),
+                Value::Table(toml::from_str("keys='Super+Q'\ndispatch='lock'").unwrap()),
+            ])),
+        );
+        assert!(validate_shortcut_conflicts(&app.baseline, &draft).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bar_drag_moves_a_module_between_sections() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        let left_before = get(&app.draft, &path("shell.bar.left"))
+            .and_then(Value::as_array)
+            .unwrap()
+            .clone();
+        let center_before = get(&app.draft, &path("shell.bar.center"))
+            .and_then(Value::as_array)
+            .unwrap()
+            .clone();
+        let moved = left_before[0].clone();
+        app.drop_bar_module(1, "shell.bar.center", 0)?;
+        assert_eq!(
+            get(&app.draft, &path("shell.bar.left"))
+                .and_then(Value::as_array)
+                .unwrap(),
+            &left_before[1..]
+        );
+        assert_eq!(
+            get(&app.draft, &path("shell.bar.center"))
+                .and_then(Value::as_array)
+                .unwrap()[0],
+            moved
+        );
+        assert_eq!(
+            get(&app.draft, &path("shell.bar.center"))
+                .and_then(Value::as_array)
+                .unwrap()
+                .len(),
+            center_before.len() + 1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bar_palette_adds_unused_modules_and_dragging_back_removes_them() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        app.page = PAGES
+            .iter()
+            .position(|page| page.title == "Status bar")
+            .unwrap();
+        app.bar_tab = 1;
+        app.render()?;
+        let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
+
+        // The palette copy of Battery is unused and can be dragged to the end of Right.
+        let right_list = ElementId(forms::id(&path("shell.bar.right"), "list"));
+        app.action(
+            Action::Drop {
+                source: ElementId(570),
+                payload: 3_000_008,
+                target: Some(right_list),
+                position: [0.0, 0.0],
+            },
+            &mut ctx,
+        )?;
+        let right = get(&app.draft, &path("shell.bar.right"))
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(right.last().and_then(Value::as_str), Some("battery"));
+
+        // Selecting a used palette chip moves its existing instance.
+        let battery = ElementId(570);
+        assert!(matches!(
+            app.scene.widget(battery),
+            Some(Widget::Selectable { .. })
+        ));
+        app.action(Action::Activated(battery), &mut ctx)?;
+        app.action(Action::Activated(ElementId(MOVE_MODULE)), &mut ctx)?;
+        let payload = forms::module_source(&app.draft, "battery").unwrap();
+        assert_eq!(payload / 1_000_000, 0);
+        assert!(
+            !app.draft["shell"]["bar"]["right"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("battery"))
+        );
+
+        let palette = ElementId(8_492_001);
+        app.action(
+            Action::Drop {
+                source: ElementId(0),
+                payload,
+                target: Some(palette),
+                position: [0.0, 0.0],
+            },
+            &mut ctx,
+        )?;
+        assert!(
+            !get(&app.draft, &path("shell.bar.left"))
+                .and_then(Value::as_array)
+                .unwrap()
+                .iter()
+                .any(|item| item.as_str() == Some("battery"))
+        );
+
+        let mut duplicate = Config::default();
+        duplicate
+            .shell
+            .bar
+            .left
+            .push(knave_config::bar::BarModule::Clock);
+        let error = duplicate.validate().unwrap_err().to_string();
+        assert!(error.contains("shell.bar contains duplicate module \"clock\""));
+        Ok(())
+    }
+
+    #[test]
     fn bar_editor_moves_modules_without_duplicates_and_keeps_indicators_separate() -> AppResult {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("config.toml");
@@ -1454,29 +2385,18 @@ mod tests {
         launcher.push(forms::Part::Index(0));
         let section = ElementId(forms::id(&launcher, "section"));
         let mut ctx = AppContext::headless([1040.0, 760.0], 1.0);
-        app.action(Action::Selected(section, 2), &mut ctx)?;
-        let add = ElementId(forms::id(&path("shell.bar.left"), "add"));
-        let Some(Op::AddBarItem(_, options)) = app.actions.get(&add) else {
-            panic!("expected unused modules")
-        };
-        assert!(!options.iter().any(|v| v.as_str() == Some("launcher")));
-        let battery = options
-            .iter()
-            .position(|v| v.as_str() == Some("battery"))
-            .unwrap();
-        app.action(Action::Selected(add, battery as _), &mut ctx)?;
+        for button in [
+            section,
+            ElementId(MOVE_MODULE + 2),
+            ElementId(570),
+            ElementId(MOVE_MODULE),
+        ] {
+            app.action(Action::Activated(button), &mut ctx)?;
+        }
         app.bar_tab = 2;
         app.render()?;
-        let add = ElementId(forms::id(&path("shell.bar.system.items"), "add"));
-        let Some(Op::AddBarItem(_, options)) = app.actions.get(&add) else {
-            panic!("expected unused indicators")
-        };
-        assert!(!options.iter().any(|v| v.as_str() == Some("volume")));
-        let battery = options
-            .iter()
-            .position(|v| v.as_str() == Some("battery"))
-            .unwrap();
-        app.action(Action::Selected(add, battery as _), &mut ctx)?;
+        let check = ElementId(forms::id(&path("shell.bar.system.items.battery"), "check"));
+        app.action(Action::Toggled(check, true), &mut ctx)?;
         config::save(&file, &app.baseline, &app.draft, |_| Ok(()))?;
         let saved = config::load(&file)?.values;
         let bar = &saved["shell"]["bar"];
@@ -1541,6 +2461,7 @@ mod tests {
             .iter()
             .position(|p| p.title == "Input & devices")
             .unwrap();
+        app.input_tab = 1;
         app.devices = Some(vec!["Mouse".into(), "Keyboard".into()]);
         app.render()?;
         let mut name = path("compositor.device");
@@ -2047,6 +2968,55 @@ mod tests {
     }
 
     #[test]
+    fn filtered_navigation_and_schedule_keep_pending_changes() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        let mut ctx = AppContext::headless([1560., 946.], 1.);
+        app.action(
+            Action::TextChanged(ElementId(FILTER), "wallpaper".into()),
+            &mut ctx,
+        )?;
+        assert!(app.scene.widget(ElementId(NAV + 1)).is_some());
+        assert!(app.scene.widget(ElementId(NAV + 2)).is_none());
+        app.action(
+            Action::TextChanged(ElementId(FILTER), String::new()),
+            &mut ctx,
+        )?;
+        app.action(Action::Activated(ElementId(NAV + 13)), &mut ctx)?;
+        let enabled = ElementId(forms::id(
+            &path("quick_settings.night_light.enabled"),
+            "control",
+        ));
+        app.action(Action::Toggled(enabled, true), &mut ctx)?;
+        app.action(Action::Toggled(ElementId(NIGHT_SCHEDULE), true), &mut ctx)?;
+        let start = path("quick_settings.night_light.start");
+        app.action(
+            Action::TextChanged(ElementId(forms::id(&start, "control")), "21:30".into()),
+            &mut ctx,
+        )?;
+        app.action(Action::Activated(ElementId(SAVE)), &mut ctx)?;
+        assert_eq!(get(&app.draft, &start), Some(&Value::Integer(1290)));
+        Ok(())
+    }
+
+    #[test]
+    fn gesture_choices_update_the_last_matching_override() -> AppResult {
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        let mut ctx = AppContext::headless([1040., 760.], 1.);
+        app.action(Action::Activated(ElementId(NAV + 9)), &mut ctx)?;
+        for choice in [1, 0] {
+            app.action(Action::Selected(ElementId(78002), choice), &mut ctx)?;
+        }
+        let bindings = app.draft["compositor"]["gesture"]["bind"]
+            .as_array()
+            .unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0]["action"].as_str(), Some("workspace"));
+        Ok(())
+    }
+
+    #[test]
     fn all_pages_render_with_current_defaults() -> AppResult {
         let dir = tempfile::tempdir()?;
         let mut app = Settings::new(dir.path().join("config.toml"))?;
@@ -2055,12 +3025,16 @@ mod tests {
         for (index, page) in PAGES.iter().enumerate() {
             app.page = index;
             let tabs = match page.title {
+                "Display" => DISPLAY_TABS.len(),
+                "Input & devices" => 2,
                 "Windows" => WINDOW_TABS.len(),
                 "Window rules" => RULE_TABS.len(),
                 "Status bar" => BAR_TABS.len(),
                 _ => 1,
             };
             for tab in 0..tabs {
+                app.display_tab = tab;
+                app.input_tab = tab;
                 app.window_tab = tab;
                 app.rule_tab = tab;
                 app.bar_tab = tab;

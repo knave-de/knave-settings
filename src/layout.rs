@@ -106,7 +106,7 @@ fn effective(overrides: &Value, defaults: LayoutConfig) -> config::Result<Layout
 pub fn editor(
     draft: &Value,
     defaults: LayoutConfig,
-    compact: bool,
+
     size_preview: Option<u8>,
 ) -> config::Result<Element> {
     let overrides = &draft["compositor"]["layout"];
@@ -125,7 +125,7 @@ pub fn editor(
     };
     let mut inherit =
         Element::action_button(INHERIT, "Use inherited layout", ButtonVariant::Secondary)
-            .layout(Layout::new().width(Length::Auto).min_width(174.0));
+            .layout(Layout::new().width(Length::Auto).min_width(206.0));
     inherit.enabled = count != 0;
 
     let position = panel(
@@ -224,27 +224,14 @@ pub fn editor(
             ),
         ],
     );
-    let columns = if compact {
-        Flow::Column
-    } else {
-        Flow::Grid { columns: 2 }
-    };
     Ok(Element::new(410, Widget::Panel)
         .class("settings-group")
         .children(vec![
-            Element::heading(426, "Master and stack", HeadingLevel::H2),
-            panel(
-                427,
-                Layout::new().flow(columns).gap(16.0),
-                vec![
-                    preview,
-                    panel(
-                        428,
-                        Layout::new().gap(12.0),
-                        vec![position, size, placement],
-                    ),
-                ],
-            ),
+            Element::heading(426, "Workspace defaults", HeadingLevel::H2),
+            preview,
+            position,
+            placement,
+            size,
             panel(
                 429,
                 Layout::new().flow(Flow::Row).align(Align::Center),
@@ -359,7 +346,7 @@ fn diagram(layout: LayoutConfig) -> Element {
         .layout(
             Layout::new()
                 .flow(split_flow)
-                .height(Length::Px(192.0))
+                .height(Length::Px(132.0))
                 .padding(10.0)
                 .gap(6.0),
         )

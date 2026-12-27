@@ -27,9 +27,10 @@ only `install.sh` and `BUILDINFO`. Unknown flags exit with status 2.
 resolves to, or `none`), `knave_ui`, `target`, `distro`, `distro_version`.
 `scripts/check-release-package.sh` smoke-tests packaging, install and uninstall.
 
-**Save & reload** runs `knave config check` on the new settings, writes them only
+Choose **Review changes** to inspect or undo edits. **Apply changes** runs
+`knave config check` on the new settings, writes them only
 if they pass, then runs `knave reload`.
-Leave **Custom theme name** blank to use the built-in Knave theme.
+Leave **Custom theme** blank to use the built-in Knave theme.
 
 In **Display → Arrangement**, see the connected Wayland displays and their
 current positions. Set the default scale, layout, or mirroring. Choose **Add
@@ -55,11 +56,12 @@ or app ID.
 apps to pick up changes.
 
 In **Status bar**, use **General** for placement, height, autohide and clock
-format. In **Layout**, choose a module’s section to move it, or use **Up** and
-**Down** to reorder it. **Indicators** controls the items inside **System**.
+format. In **Layout**, drag modules between sections or back to **Available
+modules** to remove them. You can also select a module and choose where to
+place it. **Indicators** controls the items inside **System**.
 
 In **Notifications**, choose which displays show banners. **Matching outputs**
-accepts connector names or `*` and `?` patterns; select **outputs** to use the
+accepts connector names or `*` and `?` patterns; select **Matching outputs** to use the
 list. Set a maximum to cap how many displays show a banner at once.
 
 **Keyboard** edits XKB layouts and repeat timing. **Gestures** pairs horizontal

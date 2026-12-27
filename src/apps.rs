@@ -145,9 +145,14 @@ pub fn managed_list(
     let button = forms::id(&path, "pick");
     actions.insert(ElementId(button), forms::Op::Pick(list, None));
     let mut elements = vec![
-        Element::heading(forms::id(&path, "heading"), title, HeadingLevel::H2),
-        text(forms::id(&path, "hint"), hint),
-        crate::footer_button(button, add, ButtonVariant::Secondary),
+        Element::new(forms::id(&path, "header"), Widget::Panel)
+            .class("plain")
+            .layout(Layout::new().flow(Flow::Row).align(Align::Center))
+            .children(vec![
+                Element::heading(forms::id(&path, "heading"), title, HeadingLevel::H2),
+                crate::small_button(button, add, ButtonVariant::Secondary),
+            ]),
+        text(forms::id(&path, "hint"), hint).class("muted"),
     ];
     if items.is_empty() {
         elements.push(text(forms::id(&path, "empty"), empty));
