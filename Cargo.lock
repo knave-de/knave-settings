@@ -1166,9 +1166,9 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "knave-app"
-version = "0.0.5"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbdcdef8b8003a5762537214a8556b7dad1bb2c698e5039c858e4566e1f42cc9"
+checksum = "0df98fc4a1f36edaa7a114f4a749ed32aade84047e1e8c21ba05879ef40f2d0f"
 dependencies = [
  "arboard",
  "calloop 0.14.5",
@@ -1176,6 +1176,7 @@ dependencies = [
  "knave-renderer",
  "knave-ui",
  "log",
+ "png 0.18.1",
  "pollster",
  "rustix 1.1.6",
  "smithay-clipboard",
@@ -1211,9 +1212,9 @@ dependencies = [
 
 [[package]]
 name = "knave-renderer"
-version = "0.0.5"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00c3bd19c71c45fd9a0a2dfa29593ba8b0c342811cb94bfc40670a6a85dc13d4"
+checksum = "11cce65efa73e49aa57b4c340e47728c5f30b320a8b8bb6b5ea1a9373315ca6b"
 dependencies = [
  "bytemuck",
  "glyphon",
@@ -1241,9 +1242,9 @@ dependencies = [
 
 [[package]]
 name = "knave-ui"
-version = "0.0.5"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d5aca84fde8baa1866d973fe0d2af9273097c3b8aeb78be85b76fce895c97e1"
+checksum = "619327a074e6ff43f1964baa2a3ede9e9d333152746af94be93c70408b4fb414"
 dependencies = [
  "log",
  "resvg",
