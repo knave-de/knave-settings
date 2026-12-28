@@ -5,8 +5,8 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-knave-app = "0.0.5"
-knave-ui = "0.0.5"
+knave-app = "0.0.7"
+knave-ui = "0.0.7"
 knave-config = { git = "https://github.com/knave-de/knave.git", tag = "v0.0.2" }
 knave-apps = { git = "https://github.com/knave-de/knave.git", tag = "v0.0.2" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
