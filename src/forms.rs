@@ -1937,7 +1937,7 @@ fn string_choices(items: &[(&str, &str)]) -> Vec<(String, Option<Value>)> {
 fn choices(key: &str, optional: Option<&Value>) -> Option<Vec<(String, Option<Value>)>> {
     let values: &[&str] = match key {
         "notifications.banner_monitor" => &["primary", "focused", "all", "outputs"],
-        "appearance.theme.mode" => &["system", "dark", "light"],
+        "appearance.theme.mode" => &["dark", "light"],
         "appearance.theme.contrast" => &["standard", "high"],
         "appearance.theme.chroma" => &["full-color", "monochrome"],
         "shell.bar.position" => &["top", "bottom"],

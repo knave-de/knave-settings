@@ -2631,7 +2631,7 @@ mod tests {
         let file = dir.path().join("config.toml");
         std::fs::write(
             &file,
-            "[appearance.theme]\nmode = 'system'\ncontrast = 'high'\nchroma = 'monochrome'\n",
+            "[appearance.theme]\nmode = 'dark'\ncontrast = 'high'\nchroma = 'monochrome'\n",
         )?;
         let (policy, _) = DesktopTheme(file).selected();
         assert_eq!(policy.scheme, Theme::Dark);
