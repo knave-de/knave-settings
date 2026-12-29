@@ -56,16 +56,12 @@ const CSS: &str = "
 .muted { color:var(--text-secondary); font-size:13px; }
 .zone { border:1px solid var(--border); padding:7px; gap:5px; background-color:transparent; }
 .module { border:1px solid var(--border); border-radius:6px; padding:4px; font-size:14px; }
-.module:selected, .settings-nav selectable:selected { border-color:var(--accent); }
+.module:selected { border-color:var(--accent); }
 .tabs { background-color:transparent; border-bottom:1px solid var(--border); }
 .tabs selectable { background-color:transparent; color:var(--text-secondary); border:0px solid transparent; border-radius:0px; padding:6px 1px; font-size:14px; }
 .tabs selectable:selected { color:var(--accent); border-bottom:2px solid var(--accent); background-color:transparent; }
-.settings-nav selectable { font-size:14px; padding:5px 9px; }
-
-.settings-nav { background-color: transparent; }
 .bar-preview { border:1px solid var(--border); background-color: var(--surface-sunken); border-radius: 4px; padding: 8px; gap: 8px; }
 .effect-row { padding: 5px 0px; }
-.settings-nav selectable { text-align: left; }
 .settings-group { border:1px solid var(--border); padding: 15px 17px; gap: 10px; background-color: var(--surface-raised); border-radius: 10px; }
 .settings-row { border-top:1px solid var(--border); padding:9px 0px 0px; gap: 14px; background-color: transparent; }
 .settings-label { padding: 10px 0px; }
@@ -74,7 +70,6 @@ const CSS: &str = "
 .settings-details selectable, .app-option { text-align: left; }
 .app-row { padding: 4px 8px; background-color: var(--canvas); border-radius: 6px; }
 .window-tabs { background-color: transparent; }
-.settings-nav-heading { color:var(--text-secondary); font-size:13px; font-weight: 600; padding: 8px 0px 0px; }
 .monitor-map { border:1px solid var(--border); background-color: var(--canvas); border-radius: 8px; }
 .monitor-tile { border:1px solid var(--accent); background-color: var(--surface-selected); border-radius: 4px; }
 .monitor-tile text { text-align: center; }
@@ -1110,17 +1105,14 @@ impl Settings {
             }
             let group = section(index);
             if last != Some(group) {
-                navigation.push(text(910 + index as u64, group).class("settings-nav-heading"));
+                navigation.push(Element::sidebar_heading(910 + index as u64, group));
                 last = Some(group);
             }
-            let mut button = Element::new(
+            let mut button = Element::sidebar_item(
                 NAV + index as u64,
-                Widget::Selectable {
-                    label: item.title.into(),
-                    selected: self.page == index && !browsing,
-                },
-            )
-            .layout(Layout::new().height(Length::Px(35.)));
+                item.title,
+                self.page == index && !browsing,
+            );
             button.enabled = self.loaded;
             navigation.push(button);
         }
@@ -1194,24 +1186,34 @@ impl Settings {
             );
         }
         header.push(Element::heading(903, "Knave Settings", HeadingLevel::H3));
-        let sidebar = Element::new(941, Widget::Panel)
-            .layout(
-                Layout::new()
-                    .width(Length::Px(210.))
-                    .height(Length::Fill)
-                    .padding(13.)
-                    .gap(12.),
-            )
-            .children(vec![
+        let sidebar = Element::sidebar(
+            941,
+            vec![
                 Element::new(942, Widget::Panel)
-                    .layout(Layout::new().flow(Flow::Row).align(Align::Center))
+                    .without_surface()
+                    .layout(
+                        Layout::new()
+                            .flow(Flow::Row)
+                            .align(Align::Center)
+                            .with_margin(Insets {
+                                bottom: 6.,
+                                ..Default::default()
+                            }),
+                    )
                     .children(header),
                 Element::new(FILTER, Widget::TextInput(filter)),
                 Element::new(902, Widget::Scroll)
-                    .class("settings-nav")
-                    .layout(Layout::new().height(Length::Fill).gap(3.))
+                    .layout(Layout::new().height(Length::Fill).gap(4.))
                     .children(navigation),
-            ]);
+            ],
+        )
+        .layout(
+            Layout::new()
+                .width(Length::Px(210.))
+                .height(Length::Fill)
+                .padding(10.)
+                .gap(4.),
+        );
         let mut body = vec![
             Element::new(944, Widget::Panel)
                 .layout(Layout::new().gap(3.))
@@ -2220,6 +2222,83 @@ mod tests {
             other => panic!("expected sidebar logo image, got {other:?}"),
         };
         assert_ne!(dark_pixels, light_pixels);
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_uses_unified_native_component_defaults() -> AppResult {
+        use knave_ui::DisplayCommand;
+        use knave_ui::toolkit::{Key, KeyModifiers};
+        struct Metrics;
+        impl TextMeasurer for Metrics {
+            fn measure(
+                &mut self,
+                text: &str,
+                style: &knave_ui::TextStyle,
+                width: f32,
+            ) -> TextLayout {
+                TextLayout {
+                    size: [
+                        (text.chars().count() as f32 * 8.0).min(width),
+                        style.line_height,
+                    ],
+                    carets: vec![],
+                }
+            }
+            fn measure_spans(
+                &mut self,
+                spans: &[knave_ui::TextSpan],
+                style: &knave_ui::TextStyle,
+                width: f32,
+            ) -> TextLayout {
+                let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+                self.measure(&text, style, width)
+            }
+        }
+        let dir = tempfile::tempdir()?;
+        let mut app = Settings::new(dir.path().join("config.toml"))?;
+        app.scene.layout([1200., 800.], &mut Metrics);
+        let first = app.scene.bounds(ElementId(NAV)).unwrap();
+        let second = app.scene.bounds(ElementId(NAV + 1)).unwrap();
+        assert_eq!(first.height, 36.0);
+        assert_eq!(second.height, 36.0);
+        assert_eq!(second.y - (first.y + first.height), 4.0);
+        let surface = app.scene.theme_color("--surface").unwrap();
+        let selected = app.scene.theme_color("--surface-selected").unwrap();
+        let muted = app.scene.theme_color("--text-secondary").unwrap();
+        let accent = app.scene.theme_color("--accent").unwrap();
+        let rest_style = app.scene.computed_style(ElementId(NAV + 1)).unwrap();
+        assert_eq!(
+            rest_style.style.background.and_then(|p| p.fill),
+            Some(surface)
+        );
+        assert_eq!(rest_style.style.radius, 2.0);
+        let active_style = app.scene.computed_style(ElementId(NAV)).unwrap();
+        assert_eq!(
+            active_style.style.background.and_then(|p| p.fill),
+            Some(selected)
+        );
+        assert_eq!(active_style.style.radius, 7.0);
+        // Keyboard focus on the active row applies the muted border with no outline.
+        app.scene.set_focus(Some(ElementId(NAV)))?;
+        app.scene.event(knave_ui::toolkit::Input::Key {
+            key: Key::Tab,
+            modifiers: KeyModifiers::default(),
+            pressed: true,
+            repeat: false,
+        });
+        app.scene.set_focus(Some(ElementId(NAV)))?;
+        let focused = app.scene.computed_style(ElementId(NAV)).unwrap();
+        assert_eq!(focused.borders.top.color, muted);
+        assert_eq!(focused.borders.left.color, muted);
+        assert!(focused.outline.is_none_or(|o| o.width == 0.0));
+        let list = app.scene.display_list([1200., 800.], &mut Metrics);
+        assert!(list.commands.iter().any(|cmd| matches!(
+            cmd,
+            DisplayCommand::Shape { bounds, paint, .. }
+                if bounds.y == first.y + 1.0
+                    && paint.edge_borders.is_some_and(|e| e.left.width == 3.0 && e.left.color == accent)
+        )));
         Ok(())
     }
 
